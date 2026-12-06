@@ -1,0 +1,40 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import type { SdkEvent } from '../src/types.ts';
+import { readFileSync } from 'node:fs';
+import { incidentKey } from '../src/incident.ts';
+
+const events: SdkEvent[] = [];
+
+beforeAll(() => {
+  const eventsContent = readFileSync('tests/fixtures/events.jsonl', 'utf8')
+    .split('\n')
+    .filter(Boolean);
+
+  eventsContent.forEach(event => {
+    events.push(JSON.parse(event));
+  });
+});
+
+describe('incident keys cases', () => {
+    it('должен объединять одинаковые проблемы по ключам', () => {
+        const keys = new Set<string>();
+
+        events.forEach(event => {
+            keys.add(incidentKey(event));
+        })
+
+        expect(keys.size).toBe(3);
+    });
+
+    it('все события поиска дают один ключ', () => {
+        const keys = new Set<string>();
+
+        events.forEach(event => {
+            if (event.tags?.route === '/api/search') {
+                keys.add(incidentKey(event));
+            }
+        });
+
+        expect(keys.size).toBe(1);
+    })
+});
