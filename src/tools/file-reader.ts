@@ -11,14 +11,15 @@ const ALLOWED_DIRS = ["src", "public", "tests"];
 const ALLOWED_ROOT_FILES = ["README.md", "Makefile", "package.json", "tsconfig.json"];
 
 // Сегменты пути, которые запрещены даже внутри разрешённых каталогов
-const DENIED_SEGMENTS = ["..", ".git", "node_modules"];
+export const DENIED_SEGMENTS = ["..", ".git", "node_modules"];
 
-export type ReadFileArgs = { path: string; from?: number; to?: number };
+export type ReadFileArgs = { path: string; from?: number | null; to?: number | null };
 
 export function readFile(root: string, args: ReadFileArgs): ToolResult<FileSlice> {
   // 1. Диапазон: умолчания 1..80, границы включительно, нумерация с 1
   const from = args.from ?? 1;
-  const to = args.to ?? MAX_LINES;
+  // Без to читаем 80 строк от from (без from и to это 1..80, как в контракте)
+  const to = args.to ?? from + MAX_LINES - 1;
 
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from) {
     return { ok: false, error: "INVALID_RANGE" };
@@ -65,7 +66,7 @@ export function readFile(root: string, args: ReadFileArgs): ToolResult<FileSlice
   };
 }
 
-function isAllowedPath(p: string): boolean {
+export function isAllowedPath(p: string): boolean {
   if (typeof p !== "string" || p === "" || p.includes("\\") || path.isAbsolute(p)) {
     return false;
   }

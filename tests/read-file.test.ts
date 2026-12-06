@@ -74,6 +74,20 @@ describe("readFile: чтение", () => {
     });
   });
 
+  it("только from — читаются 80 строк от from", () => {
+    const result = readFile(root, { path: "src/long.ts", from: 100 });
+
+    expect(result.ok && result.data.lines.length).toBe(80);
+    expect(result.ok && result.data.lines[0]).toBe("line 100");
+    expect(result.ok && result.evidence?.[0]?.id).toMatch(/^source:src\/long\.ts:100-179:/);
+  });
+
+  it("null работает как отсутствие аргумента (так присылает модель)", () => {
+    const a = readFile(root, { path: "src/search.ts", from: null, to: null });
+    const b = readFile(root, { path: "src/search.ts" });
+    expect(a).toEqual(b);
+  });
+
   it("id детерминирован и зависит от диапазона", () => {
     const a = readFile(root, { path: "src/search.ts" });
     const b = readFile(root, { path: "src/search.ts" });
