@@ -17,3 +17,19 @@ export type SdkEvent = {
         }>;
     };
 }
+
+export type Evidence = {
+    id: string;
+    kind: 'event' | 'source' | 'verification';
+    value: unknown;
+}
+
+export type ToolResult<T> = {
+    ok: true,
+    data: T,
+    evidence?: Evidence[];
+} | {
+    ok: false;
+    error: string;
+    truncated?: boolean
+}

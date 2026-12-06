@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import type { SdkEvent } from '../src/types.ts';
 import { readFileSync } from 'node:fs';
 import { incidentKey } from '../src/incident.ts';
+import { readEvent } from '../src/tools/event-reader.ts';
 
 const events: SdkEvent[] = [];
 
@@ -38,3 +39,16 @@ describe('incident keys cases', () => {
         expect(keys.size).toBe(1);
     })
 });
+
+describe('event reader cases', () => {
+    it('id событий должны формироваться без пробелов', () => {
+        const evt = events[0]!;
+
+        const result = readEvent(evt);
+        expect(result).toEqual({
+            ok: true,
+            data: evt,
+            evidence: [{ id: `event:${evt.event_id}`, kind: 'event', value: evt }],
+        });
+    })
+})
