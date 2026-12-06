@@ -35,3 +35,10 @@ export type ToolResult<T> = {
 }
 
 export type FileSlice = { path: string; from: number; lines: string[] }
+
+// Откуда брать код приложения: по url (GitHub или локальный путь) или словарём файлов
+export type Repository = {
+    url?: string;
+    ref?: string;
+    files?: Record<string, string>;
+}
