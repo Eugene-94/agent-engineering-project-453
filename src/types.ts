@@ -33,3 +33,5 @@ export type ToolResult<T> = {
     error: string;
     truncated?: boolean
 }
+
+export type FileSlice = { path: string; from: number; lines: string[] }
