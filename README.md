@@ -9,20 +9,51 @@
 
 ## Стек
 
-- Разное
+- Node.js 26, TypeScript (запуск `.ts` напрямую через Node, без сборки)
+- [OpenAI Agents SDK](https://github.com/openai/openai-agents-js) (`@openai/agents`), `zod`
+- Vitest, oxlint, `tsc --noEmit`
+- Docker; в образе также есть `git` и `pnpm` для работы с приложением [incident-lab](https://github.com/hexlet-components/incident-lab)
 
 ## Установка
-
-<!-- Опишите установку: клонирование, зависимости, переменные окружения -->
 
 ```bash
 git clone https://github.com/Eugene-94/agent-engineering-project-453.git
 cd agent-engineering-project-453
+make setup
+cp env.example .env   # заполните ключи
 ```
+
+Переменные окружения (`.env` подхватывается командой `make start` автоматически):
+
+| Переменная | Назначение |
+| --- | --- |
+| `MODEL_API_KEY` | Ключ модели (Chat Completions–совместимый провайдер) |
+| `GITHUB_TOKEN` | Fine-grained token на свой репозиторий incident-lab. Используется только кодом публикации |
+| `HOST`, `PORT` | Адрес HTTP-сервера, по умолчанию `0.0.0.0:8080` |
 
 ## Использование
 
-<!-- Добавьте примеры запуска и запись asciinema — именно это смотрит работодатель -->
+```bash
+make start    # HTTP-сервер: GET /health, POST /check
+make test     # тесты (Vitest)
+make lint     # проверка типов и oxlint
+```
+
+Проверка сервера:
+
+```bash
+curl localhost:8080/health
+curl -X POST localhost:8080/check -d '{"operation":"ingest","events":""}'
+```
+
+### Docker
+
+```bash
+docker build -t incident-agent .
+docker run --rm -p 8080:8080 --env-file .env incident-agent
+```
+
+<!-- TODO: команда запуска workflow (phase=investigate) и запись asciinema -->
 
 ---
 

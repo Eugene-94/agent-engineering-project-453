@@ -1,0 +1,34 @@
+{
+  "name": "agent-engineering-project-453",
+  "version": "1.0.0",
+  "description": "[![hexlet-check](https://github.com/Eugene-94/agent-engineering-project-453/actions/workflows/hexlet-check.yml/badge.svg)](https://github.com/Eugene-94/agent-engineering-project-453/actions)",
+  "homepage": "https://github.com/Eugene-94/agent-engineering-project-453#readme",
+  "bugs": {
+    "url": "https://github.com/Eugene-94/agent-engineering-project-453/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Eugene-94/agent-engineering-project-453.git"
+  },
+  "license": "ISC",
+  "author": "",
+  "type": "module",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "example": "examples"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "@openai/agents": "^0.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "oxlint": "^1.96.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
