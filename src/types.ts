@@ -54,3 +54,21 @@ export type RunState = {
 };
 
 export type Limits = { maxToolCalls: number; outputBytes: number };
+
+export type ModelCall = { id: string; name: string; arguments: unknown };
+
+export type ModelReply = {
+    calls: ModelCall[];
+    report?: unknown;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+};
+
+export type ModelSpec = {
+    provider: "openai" | "scripted";
+    id?: string;
+    baseUrl?: string;
+    replies?: ModelReply[];
+};
+
+export type PassState = { counter: number; modelCalls: number };
