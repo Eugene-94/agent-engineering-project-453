@@ -36,6 +36,48 @@ describe('HTTP server', () => {
     expect(await res.json()).toEqual({ error: 'UNKNOWN_OPERATION' });
   });
 
+  const check = async (body: string) => {
+    const res = await fetch(`${baseUrl}/check`, { method: 'POST', body });
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+
+  it('POST /check: не-JSON → INVALID_JSON', async () => {
+    expect(await check('{oops')).toEqual({ error: 'INVALID_JSON' });
+  });
+
+  it('POST /check: не объект → INVALID_REQUEST', async () => {
+    expect(await check('[1,2]')).toEqual({ error: 'INVALID_REQUEST' });
+  });
+
+  it('POST /check: тело больше 4 МБ → BODY_TOO_LARGE', async () => {
+    const big = JSON.stringify({ operation: 'ingest', events: 'x'.repeat(4 * 1024 * 1024) });
+    expect(await check(big)).toEqual({ error: 'BODY_TOO_LARGE' });
+  });
+
+  it('POST /check ingest: поля плоско, ответ без обёртки', async () => {
+    const event = {
+      event_id: 'e1',
+      tags: { route: '/api/search' },
+      exception: { values: [{ type: 'Error', value: 'boom',
+        stacktrace: { frames: [{ filename: '/app/src/search.ts', function: 'searchProducts', in_app: true }] } }] },
+    };
+    const result = await check(JSON.stringify({ operation: 'ingest', events: JSON.stringify(event) }));
+
+    expect(result.rejected).toEqual([]);
+    expect(result.incidents).toHaveLength(1);
+    expect(result.incidents[0].route).toBe('/api/search');
+  });
+
+  it('POST /check ingest без events → INVALID_INPUT', async () => {
+    expect(await check(JSON.stringify({ operation: 'ingest' }))).toEqual({ error: 'INVALID_INPUT' });
+  });
+
+  it('POST /check tools без calls → INVALID_INPUT', async () => {
+    const body = JSON.stringify({ operation: 'tools', repository: { files: {} }, event: { event_id: 'e1' } });
+    expect(await check(body)).toEqual({ error: 'INVALID_INPUT' });
+  });
+
   it('неизвестный путь → 404', async () => {
     const res = await fetch(`${baseUrl}/nope`);
     expect(res.status).toBe(404);

@@ -2,23 +2,40 @@ import { tool } from "@openai/agents";
 import type { Limits, RunState, SdkEvent } from "../types.ts";
 import { readEvent } from "../tools/event-reader.ts";
 import { z } from "zod";
-import { readFile } from "../tools/file-reader.ts";
+import { readFile, type ReadFileArgs } from "../tools/file-reader.ts";
 import { listFiles } from "../tools/list-files.ts";
 import { DEFAULT_LIMITS, guard } from "./run-state.ts";
 
+export type ToolFn = (args: unknown) => string;
+export type ToolFunctions = { read_event: ToolFn; list_files: ToolFn; read_file: ToolFn };
+
+/**
+ * Инструменты этапа расследования, уже обёрнутые в guard.
+ * Общие для агента (buildTools) и операции /check tools: один код, одни ограничения.
+ */
+export function toolFunctions(event: SdkEvent, dir: string, state: RunState, limits: Limits = DEFAULT_LIMITS): ToolFunctions {
+    return {
+        read_event: guard(state, limits, "read_event", () => readEvent(event)),
+        list_files: guard(state, limits, "list_files", () => listFiles(dir)),
+        // Аргументы от модели проверяет zod-схема, от /check tools — сам readFile
+        read_file: guard(state, limits, "read_file", (args) => readFile(dir, args as ReadFileArgs)),
+    };
+}
+
 export function buildTools(event: SdkEvent, dir: string, state: RunState, limits: Limits = DEFAULT_LIMITS) {
+    const fns = toolFunctions(event, dir, state, limits);
     return [
       tool({
         name: 'read_event',
         description: 'Read the error event under investigation: exception, stack trace, tags, request.',
         parameters: z.object({}),
-        execute: guard(state, limits, 'read_event', () => readEvent(event)),
+        execute: fns.read_event,
       }),
       tool({
         name: 'list_files',
         description: 'List readable application files (sorted paths relative to app root). Use it to find files that are not in the stack trace, e.g. the browser client in public/.',
         parameters: z.object({}),
-        execute: guard(state, limits, 'list_files', () => listFiles(dir)),
+        execute: fns.list_files,
       }),
       tool({
         name: 'read_file',
@@ -28,7 +45,7 @@ export function buildTools(event: SdkEvent, dir: string, state: RunState, limits
             from: z.number().int().nullable().describe('First line, 1-based. null = 1'),
             to:   z.number().int().nullable().describe('Last line, inclusive. null = from + 79'),
         }),
-        execute: guard(state, limits, 'read_file', (args) => readFile(dir, args)),
+        execute: fns.read_file,
       }),
     ];
 }
