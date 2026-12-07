@@ -1,23 +1,24 @@
 import { tool } from "@openai/agents";
-import type { SdkEvent } from "../types.ts";
+import type { Limits, RunState, SdkEvent } from "../types.ts";
 import { readEvent } from "../tools/event-reader.ts";
 import { z } from "zod";
 import { readFile } from "../tools/file-reader.ts";
 import { listFiles } from "../tools/list-files.ts";
+import { DEFAULT_LIMITS, guard } from "./run-state.ts";
 
-export function buildTools(event: SdkEvent, dir: string) {
+export function buildTools(event: SdkEvent, dir: string, state: RunState, limits: Limits = DEFAULT_LIMITS) {
     return [
       tool({
         name: 'read_event',
         description: 'Read the error event under investigation: exception, stack trace, tags, request.',
         parameters: z.object({}),
-        execute: () => readEvent(event),      // ← event — параметр buildTools
+        execute: guard(state, limits, 'read_event', () => readEvent(event)),
       }),
       tool({
         name: 'list_files',
         description: 'List readable application files (sorted paths relative to app root). Use it to find files that are not in the stack trace, e.g. the browser client in public/.',
         parameters: z.object({}),
-        execute: () => listFiles(dir),
+        execute: guard(state, limits, 'list_files', () => listFiles(dir)),
       }),
       tool({
         name: 'read_file',
@@ -27,7 +28,7 @@ export function buildTools(event: SdkEvent, dir: string) {
             from: z.number().int().nullable().describe('First line, 1-based. null = 1'),
             to:   z.number().int().nullable().describe('Last line, inclusive. null = from + 79'),
         }),
-        execute: (args) => readFile(dir, args),
+        execute: guard(state, limits, 'read_file', (args) => readFile(dir, args)),
       }),
     ];
 }

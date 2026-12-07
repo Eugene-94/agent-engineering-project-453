@@ -42,3 +42,15 @@ export type Repository = {
     ref?: string;
     files?: Record<string, string>;
 }
+
+export type TraceEntry = { name: string; args: unknown; result: unknown };
+
+export type RunState = {
+    toolCalls: number;
+    evidence: Map<string, Evidence>;   // ключ — id: дубли схлопываются сами
+    trace: TraceEntry[];
+    stop: string | null;               // сюда обёртка пишет "TOOL_BUDGET"
+    controller: AbortController;       // чтобы остановить прогон изнутри инструмента
+};
+
+export type Limits = { maxToolCalls: number; outputBytes: number };
