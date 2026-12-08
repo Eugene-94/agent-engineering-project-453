@@ -128,6 +128,45 @@ describe('HTTP server', () => {
     expect(await check(body)).toEqual({ error: 'GITHUB_TARGET_DENIED' });
   });
 
+  describe('POST /check run', () => {
+    const input = (extra: Record<string, unknown> = {}) => ({
+      repository: { files: { 'src/search.ts': 'export const search = () => [];\n' } },
+      event: {
+        event_id: 'e1',
+        tags: { route: '/api/search' },
+        exception: { values: [{ type: 'Error', stacktrace: { frames: [{ filename: '/app/src/search.ts', function: 'search', in_app: true }] } }] },
+      },
+      model: { provider: 'scripted', replies: [{ calls: [{ id: 'c1', name: 'read_event', arguments: {} }] }] },
+      config: { maxToolCalls: 2 },
+      phase: 'investigate',
+      ...extra,
+    });
+
+    it('поля во вложенном input, ответ — Run', async () => {
+      const result = await check(JSON.stringify({ operation: 'run', input: input() }));
+      expect(result).toMatchObject({ mode: 'mock', stop: 'TOOL_BUDGET', investigation: { calls: 2 } });
+    });
+
+    it('поля плоско (без input) → INVALID_INPUT', async () => {
+      expect(await check(JSON.stringify({ operation: 'run', ...input() }))).toEqual({ error: 'INVALID_INPUT' });
+    });
+
+    it.each(['src/app.json', '../state.json', '/etc/state.json', 'var/state.txt'])(
+      'statePath %s вне var/ и tmp → INVALID_INPUT',
+      async (statePath) => {
+        expect(await check(JSON.stringify({ operation: 'run', input: input({ statePath }) }))).toEqual({
+          error: 'INVALID_INPUT',
+        });
+      },
+    );
+
+    it('неизвестная phase → INVALID_INPUT', async () => {
+      expect(await check(JSON.stringify({ operation: 'run', input: input({ phase: 'deploy' }) }))).toEqual({
+        error: 'INVALID_INPUT',
+      });
+    });
+  });
+
   it('неизвестный путь → 404', async () => {
     const res = await fetch(`${baseUrl}/nope`);
     expect(res.status).toBe(404);

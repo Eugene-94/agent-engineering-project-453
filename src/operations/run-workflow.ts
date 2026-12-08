@@ -1,0 +1,209 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { investigate } from "../agent/investigate.ts";
+import { modelFactory } from "../agent/model.ts";
+import { configFrom } from "../agent/run-state.ts";
+import { isAllowedTarget, type GithubTarget } from "../github.ts";
+import { buildIncidentKey } from "../incident.ts";
+import type { PassState, Repository, StageResult } from "../types.ts";
+import { createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
+import type { InvestigateInput } from "./investigate.ts";
+import { publishIssue } from "./publish-issue.ts";
+
+export type Phase = "investigate" | "repair" | "ci";
+
+export type RunInput = InvestigateInput & {
+  github?: GithubTarget;
+  dryRun?: boolean;
+  phase?: Phase;
+  statePath?: string;
+};
+
+export type Publication = { issueUrl: string; issueNumber: number };
+
+/** Результат запуска. Поля, до которых проход не дошёл, отсутствуют (contracts: «Результат запуска»). */
+export type Run = {
+  mode: "mock" | "live";
+  model: { provider: string; id?: string };
+  stop: string;
+  incidentKey?: string;
+  baseSha?: string;
+  investigation?: StageResult;
+  publication?: Publication;
+  durationMs: number;
+  configHash: string;
+  inputHash: string;
+  toolsHash?: string;
+};
+
+/** Файл statePath. Ключей доступа здесь нет и быть не может: таких полей нет в типе. */
+export type WorkflowState = {
+  repository: string;
+  incidentKey: string;
+  release: string;
+  stage: Phase;
+  baseSha: string;
+  updatedAt: string;
+  publication?: Publication;
+};
+
+/**
+ * Workflow для phase=investigate: копия приложения → расследование → issue → состояние.
+ * Отказы по ходу прохода (цель GitHub, ревизия, бюджеты) — это stop в обычном результате,
+ * а { error } — только для входа, который нельзя выполнить вообще.
+ */
+export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WORK_DIR): Promise<Run | { error: string }> {
+  const start = Date.now();
+  const phase = input.phase ?? "repair";
+  if (phase !== "investigate") {
+    // repair и ci — следующий шаг проекта
+    return { error: "PHASE_NOT_SUPPORTED" };
+  }
+
+  const config = configFrom(input.config);
+  const base = {
+    mode: input.model.provider === "scripted" ? ("mock" as const) : ("live" as const),
+    model: modelInfo(input),
+    configHash: sha256(JSON.stringify(config)),
+    inputHash: sha256(JSON.stringify(input)),
+  };
+  const finish = (fields: Omit<Run, keyof typeof base | "durationMs">): Run => ({
+    ...base,
+    ...fields,
+    durationMs: Date.now() - start,
+  });
+
+  // --- всё дешёвое — до клонирования ---
+  if (input.github && !isAllowedTarget(input.github.repository)) {
+    return finish({ stop: "GITHUB_TARGET_DENIED" });
+  }
+
+  let incidentKey: string;
+  try {
+    incidentKey = buildIncidentKey(input.event);
+  } catch {
+    return finish({ stop: "NO_IN_APP_FRAME" });
+  }
+
+  const identity = { repository: repositoryId(input.repository), incidentKey, release: input.event.release ?? "" };
+  let previous: WorkflowState | null = null;
+  if (input.statePath) {
+    const loaded = readState(input.statePath);
+    if (loaded === "MISMATCH" || (loaded && !sameIdentity(loaded, identity))) {
+      return finish({ stop: "STATE_INPUT_MISMATCH", incidentKey });
+    }
+    previous = loaded;
+  }
+
+  const pass: PassState = { counter: 0, modelCalls: 0 };
+  let model;
+  try {
+    model = await modelFactory(input.model, pass);
+  } catch {
+    return { error: "MODEL_UNAVAILABLE" };
+  }
+
+  // --- рабочая копия и расследование ---
+  const ws = await createWorkspace(input.repository, input.event, workDir);
+  if (!ws.ok) {
+    if ("stop" in ws) return finish({ stop: ws.stop, incidentKey });
+    return { error: ws.error };
+  }
+
+  try {
+    const investigation = await investigate({ event: input.event, dir: ws.dir, incidentKey, model, pass, config });
+    const common = { incidentKey, baseSha: ws.baseSha, investigation, toolsHash: investigation.toolsHash };
+
+    let stop: string;
+    let publication: Publication | undefined;
+
+    if (investigation.report === null) {
+      stop = investigation.stop; // отчёт не принят: TURN_BUDGET, TOOL_BUDGET, EMPTY_MODEL_REPLY…
+    } else if (input.dryRun) {
+      stop = "DRY_RUN";
+    } else if (!input.github) {
+      stop = "INVESTIGATED";
+    } else {
+      const published = await publishIssue({
+        report: investigation.report,
+        evidence: investigation.evidence,
+        incidentKey,
+        github: input.github,
+      });
+      if ("error" in published) {
+        stop = published.error;
+      } else {
+        stop = "ISSUE_OPENED";
+        publication = published;
+      }
+    }
+
+    // При dryRun состояние публикации не создаётся и не заменяется
+    if (input.statePath && !input.dryRun) {
+      const keptPublication = publication ?? previous?.publication;
+      writeState(input.statePath, {
+        ...identity,
+        stage: "investigate",
+        baseSha: ws.baseSha,
+        updatedAt: new Date().toISOString(),
+        ...(keptPublication ? { publication: keptPublication } : {}),
+      });
+    }
+
+    return finish({ stop, ...common, ...(publication ? { publication } : {}) });
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- состояние ----------
+
+/** null — файла нет; "MISMATCH" — файл есть, но это не наше состояние (битый JSON, чужой формат). */
+function readState(statePath: string): WorkflowState | null | "MISMATCH" {
+  let raw: string;
+  try {
+    raw = readFileSync(statePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    return "MISMATCH";
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<WorkflowState>;
+    if (typeof parsed.repository !== "string" || typeof parsed.incidentKey !== "string" || typeof parsed.release !== "string") {
+      return "MISMATCH";
+    }
+    return parsed as WorkflowState;
+  } catch {
+    return "MISMATCH";
+  }
+}
+
+/** Через временный файл и rename: файл всегда либо старый целиком, либо новый целиком. */
+function writeState(statePath: string, state: WorkflowState): void {
+  mkdirSync(path.dirname(statePath), { recursive: true });
+  const tmp = `${statePath}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
+  renameSync(tmp, statePath);
+}
+
+function sameIdentity(state: WorkflowState, id: Pick<WorkflowState, "repository" | "incidentKey" | "release">): boolean {
+  return state.repository === id.repository && state.incidentKey === id.incidentKey && state.release === id.release;
+}
+
+// url — как есть; files — хеш содержимого, иначе один и тот же комплект не узнать
+function repositoryId(repository: Repository): string {
+  if (repository.url) return `url:${repository.url}`;
+  const files = Object.entries(repository.files ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return `files:${sha256(JSON.stringify(files))}`;
+}
+
+// ---------- мелочи ----------
+
+function modelInfo(input: RunInput): Run["model"] {
+  return input.model.id ? { provider: input.model.provider, id: input.model.id } : { provider: input.model.provider };
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}

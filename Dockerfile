@@ -1,8 +1,8 @@
 FROM node:26-alpine
 WORKDIR /app
+RUN apk add --no-cache make git
 RUN npm install --global pnpm@12.11.2
 COPY package.json package-lock.json Makefile ./
-RUN apk add --no-cache make git
 RUN make setup
 COPY . .
 ENV HOST=0.0.0.0 PORT=8080

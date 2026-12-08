@@ -1,9 +1,13 @@
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { isObject, runInputError, stageInputError, type Obj } from "./input.ts";
 import { ingest, type IngestFilters } from "./operations/ingest.ts";
 import { runInvestigate, type InvestigateInput } from "./operations/investigate.ts";
 import { publishIssue, type PublishIssueInput } from "./operations/publish-issue.ts";
+import { runWorkflow, type RunInput } from "./operations/run-workflow.ts";
 import { runTools, type ToolsInput } from "./operations/tools.ts";
 
-type Body = Record<string, unknown>;
+type Body = Obj;
 
 /**
  * POST /check: выбирает операцию по полю operation.
@@ -24,6 +28,8 @@ export async function handleCheck(body: unknown): Promise<unknown> {
       return checkInvestigate(body);
     case "publish_issue":
       return checkPublishIssue(body);
+    case "run":
+      return checkRun(body);
     default:
       return { error: "UNKNOWN_OPERATION" };
   }
@@ -56,17 +62,8 @@ function checkTools(body: Body) {
 }
 
 function checkInvestigate(body: Body) {
-  if (!isObject(body.repository) || !isObject(body.event) || !isObject(body.model)) {
-    return { error: "INVALID_INPUT" };
-  }
-  // Неизвестный provider не пропускаем: агент без модели SDK запустил бы на своей модели по умолчанию
-  const { provider, replies } = body.model;
-  if (provider !== "scripted" && provider !== "openai") {
-    return { error: "INVALID_INPUT" };
-  }
-  if (provider === "scripted" && !Array.isArray(replies)) {
-    return { error: "INVALID_INPUT" };
-  }
+  const error = stageInputError(body);
+  if (error) return { error };
 
   // Ответы скрипта глубже не проверяем: кривой ответ сам остановит этап (EMPTY_MODEL_REPLY, INVALID_REPORT)
   return runInvestigate(body as unknown as InvestigateInput);
@@ -91,6 +88,26 @@ function checkPublishIssue(body: Body) {
   return publishIssue(body as unknown as PublishIssueInput);
 }
 
-function isObject(value: unknown): value is Body {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+// У run поля лежат во вложенном input, снаружи только operation
+function checkRun(body: Body) {
+  const error = runInputError(body.input);
+  if (error) return { error };
+
+  const input = body.input as unknown as RunInput;
+  if (input.statePath !== undefined && !isAllowedStatePath(input.statePath)) {
+    return { error: "INVALID_INPUT" };
+  }
+  return runWorkflow(input);
+}
+
+/**
+ * statePath приходит по сети, а агент пишет по нему файл. Пускаем только *.json внутри var/
+ * проекта или во временном каталоге, иначе запрос мог бы перезаписать, например, src/app.ts.
+ * CLI это ограничение не касается: там путь задаёт сам владелец машины.
+ */
+function isAllowedStatePath(statePath: string): boolean {
+  if (!statePath.endsWith(".json")) return false;
+  const resolved = path.resolve(statePath);
+  const roots = [path.resolve("var"), path.resolve(tmpdir())];
+  return roots.some((root) => resolved.startsWith(root + path.sep));
 }

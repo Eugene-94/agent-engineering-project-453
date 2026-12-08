@@ -11,5 +11,8 @@ lint:
 	npx tsc --noEmit
 	npx oxlint
 
-.PHONY:
-	setup start test lint
+# make run INPUT=var/run-input.json — один проход workflow (вход как у POST /check run)
+run:
+	node --env-file-if-exists=.env src/cli.ts run $(INPUT)
+
+.PHONY: setup start test lint run

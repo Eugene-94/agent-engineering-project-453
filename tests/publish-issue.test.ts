@@ -1,63 +1,16 @@
-import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { isAllowedTarget } from "../src/github.ts";
 import { issueMarker, publishIssue, type PublishIssueInput } from "../src/operations/publish-issue.ts";
 import type { Evidence } from "../src/types.ts";
+import { startFakeGithub, type FakeGithub } from "./helpers/fake-github.ts";
 
-// ---------- маленький подставной GitHub: только то, что нужно publish_issue ----------
-type StoredIssue = { number: number; html_url: string; title: string; body: string; pull_request?: unknown };
-const gh = {
-  issues: [] as StoredIssue[],
-  requests: [] as { method: string; url: string; headers: IncomingHttpHeaders }[],
-  faults: 0, // сколько следующих POST /issues выполнить, но ответить 502
-  reset() {
-    this.issues = [];
-    this.requests = [];
-    this.faults = 0;
-  },
-};
-
-let server: Server;
+let gh: FakeGithub;
 let apiBase: string;
-
 beforeAll(async () => {
-  server = createServer((req, res) => {
-    gh.requests.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers });
-    const url = new URL(req.url ?? "/", "http://x");
-    const send = (status: number, value: unknown) => {
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(value));
-    };
-
-    if (!url.pathname.endsWith("/issues")) return send(404, { message: "Not Found" });
-
-    if (req.method === "GET") {
-      const page = Number(url.searchParams.get("page") ?? "1");
-      const perPage = Number(url.searchParams.get("per_page") ?? "30");
-      return send(200, gh.issues.slice((page - 1) * perPage, page * perPage));
-    }
-
-    let raw = "";
-    req.on("data", (c: Buffer) => (raw += c.toString()));
-    req.on("end", () => {
-      const { title, body } = JSON.parse(raw) as { title: string; body: string };
-      const number = gh.issues.length + 1;
-      const issue = { number, html_url: `http://github.test/o/n/issues/${number}`, title, body };
-      gh.issues.push(issue);
-      if (gh.faults > 0) {
-        gh.faults--;
-        return send(502, { message: "Bad Gateway" }); // запись выполнена, ответ потерян
-      }
-      send(201, issue);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  apiBase = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  gh = await startFakeGithub();
+  apiBase = gh.apiBase;
 });
-afterAll(async () => {
-  await new Promise((resolve) => server.close(resolve));
-});
+afterAll(() => gh.close());
 
 let savedToken: string | undefined;
 beforeEach(() => {
@@ -92,7 +45,7 @@ const input = (extra: Partial<PublishIssueInput> = {}): PublishIssueInput => ({
   github: { repository: "student/incident-lab", apiBase },
   ...extra,
 });
-const posts = () => gh.requests.filter((r) => r.method === "POST").length;
+const posts = () => gh.posts();
 
 describe("publishIssue", () => {
   it("создаёт issue: заголовок из отчёта, ключ инцидента в теле", async () => {

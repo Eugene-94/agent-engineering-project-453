@@ -37,6 +37,7 @@ cp env.example .env   # заполните ключи
 make start    # HTTP-сервер: GET /health, POST /check
 make test     # тесты (Vitest)
 make lint     # проверка типов и oxlint
+make run INPUT=var/run-input.json   # один проход workflow, см. ниже
 ```
 
 Проверка сервера:
@@ -53,7 +54,51 @@ docker build -t incident-agent .
 docker run --rm -p 8080:8080 --env-file .env incident-agent
 ```
 
-<!-- TODO: команда запуска workflow (phase=investigate) и запись asciinema -->
+## Запуск workflow (phase=investigate)
+
+Один проход: рабочая копия приложения → расследование моделью → issue в GitHub → файл состояния.
+
+```bash
+cp examples/run-input.json var/run-input.json   # var/ не попадает в git
+# заполните var/run-input.json (см. ниже)
+make run INPUT=var/run-input.json
+```
+
+Файл содержит то же, что поле `input` у `POST /check run`. Секреты в файл не кладутся:
+`MODEL_API_KEY` и `GITHUB_TOKEN` берутся из `.env`.
+
+| Поле | Что указать |
+| --- | --- |
+| `repository` | `{ "url": "../incident-lab", "ref": "<SHA>" }`, SHA: `git -C ../incident-lab rev-parse HEAD`. Должен совпадать с `event.release` |
+| `event` | одно событие Sentry, например строка из `examples/events.jsonl` |
+| `model` | `{ "provider": "openai", "id": "deepseek-chat" }` (по умолчанию `baseUrl` DeepSeek) или `{ "provider": "scripted", "replies": [...] }` |
+| `github` | необязательно: `{ "repository": "OWNER/incident-lab", "apiBase": "<адрес подставного GitHub>" }`. Без `apiBase` — настоящий GitHub с `GITHUB_TOKEN` |
+| `phase` | `investigate` |
+| `statePath` | необязательно, например `var/incident-state.json` |
+| `dryRun` | необязательно: `true` — расследовать без записи в GitHub и в состояние |
+
+Результат печатается в stdout в формате `Run`. Поле `stop`:
+
+- `ISSUE_OPENED` — отчёт принят, issue создан (или найден прежний для этого инцидента);
+- `INVESTIGATED` — отчёт принят, `github` не задан;
+- `DRY_RUN` — отчёт принят, запись пропущена;
+- `TURN_BUDGET`, `TOOL_BUDGET`, `MODEL_BUDGET`, `TIME_BUDGET`, `EMPTY_MODEL_REPLY`, `MODEL_ERROR` — отчёт не получен, причины отказов в `investigation.validationErrors`;
+- `GITHUB_TARGET_DENIED`, `SOURCE_REF_MISMATCH`, `STATE_INPUT_MISMATCH`, `NO_IN_APP_FRAME` — проход остановлен до расследования.
+
+Повторный запуск того же инцидента не создаёт второй issue: ключ инцидента хранится в теле issue, и перед созданием агент ищет прежний.
+
+### Подставной GitHub для локальной проверки
+
+```bash
+npx @hexlet/agent-engineering-incident-agent-server start --repo ../incident-lab
+```
+
+Адрес из вывода укажите в `github.apiBase`. Токен на подставной GitHub не отправляется.
+Созданные issue: `curl <адрес>/__control/state`.
+
+### Запись прохода
+
+<!-- TODO: ссылка на asciinema живого прогона (asciinema rec var/run.cast -c "make run INPUT=var/run-input.json") -->
 
 ---
 
