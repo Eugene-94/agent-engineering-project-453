@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import type { SdkEvent } from '../src/types.ts';
 import { readFileSync } from 'node:fs';
-import { incidentKey } from '../src/incident.ts';
+import { buildIncidentKey } from '../src/incident.ts';
 import { readEvent } from '../src/tools/event-reader.ts';
 
 const events: SdkEvent[] = [];
@@ -21,7 +21,7 @@ describe('incident keys cases', () => {
         const keys = new Set<string>();
 
         events.forEach(event => {
-            keys.add(incidentKey(event));
+            keys.add(buildIncidentKey(event));
         })
 
         expect(keys.size).toBe(3);
@@ -32,7 +32,7 @@ describe('incident keys cases', () => {
 
         events.forEach(event => {
             if (event.tags?.route === '/api/search') {
-                keys.add(incidentKey(event));
+                keys.add(buildIncidentKey(event));
             }
         });
 

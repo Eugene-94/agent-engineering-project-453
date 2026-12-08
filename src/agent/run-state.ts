@@ -5,6 +5,27 @@ export const DEFAULT_CONFIG: Config = {
     maxTurns: 25, maxToolCalls: 50, maxModelCalls: 40, timeoutMs: 600_000, outputBytes: 26_000,
 };
 
+/**
+ * Конфиг из запроса поверх DEFAULT_CONFIG. Берём только положительные целые числа
+ * и непустой system; остальное (нет поля, строка, -1, 1.5) — значение по умолчанию.
+ */
+export function configFrom(raw: unknown): Config {
+    const src = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    const pick = (key: keyof Omit<Config, "system">): number => {
+        const value = src[key];
+        return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : DEFAULT_CONFIG[key];
+    };
+    const config: Config = {
+        maxTurns: pick("maxTurns"),
+        maxToolCalls: pick("maxToolCalls"),
+        maxModelCalls: pick("maxModelCalls"),
+        timeoutMs: pick("timeoutMs"),
+        outputBytes: pick("outputBytes"),
+    };
+    if (typeof src.system === "string" && src.system.trim() !== "") config.system = src.system;
+    return config;
+}
+
 export const createRunState = (): RunState => ({
     toolCalls: 0,
     evidence: new Map(),

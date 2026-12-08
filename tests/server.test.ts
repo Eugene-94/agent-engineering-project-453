@@ -78,6 +78,40 @@ describe('HTTP server', () => {
     expect(await check(body)).toEqual({ error: 'INVALID_INPUT' });
   });
 
+  describe('POST /check investigate', () => {
+    const event = {
+      event_id: 'e1',
+      tags: { route: '/api/search' },
+      exception: { values: [{ type: 'Error', stacktrace: { frames: [{ filename: '/app/src/search.ts', function: 'search', in_app: true }] } }] },
+    };
+    const loop = { calls: [{ id: 'c1', name: 'read_event', arguments: {} }] };
+    const body = (extra: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        operation: 'investigate',
+        repository: { files: { 'src/search.ts': 'export const search = () => [];\n' } },
+        event,
+        model: { provider: 'scripted', replies: [loop] },
+        ...extra,
+      });
+
+    it('поля плоско, ответ — результат этапа с mode', async () => {
+      const result = await check(body({ config: { maxToolCalls: 2 } }));
+      expect(result).toMatchObject({ mode: 'mock', stop: 'TOOL_BUDGET', calls: 2 });
+    });
+
+    it('без model → INVALID_INPUT', async () => {
+      expect(await check(body({ model: undefined }))).toEqual({ error: 'INVALID_INPUT' });
+    });
+
+    it('неизвестный provider → INVALID_INPUT', async () => {
+      expect(await check(body({ model: { provider: 'foo' } }))).toEqual({ error: 'INVALID_INPUT' });
+    });
+
+    it('scripted без replies → INVALID_INPUT', async () => {
+      expect(await check(body({ model: { provider: 'scripted' } }))).toEqual({ error: 'INVALID_INPUT' });
+    });
+  });
+
   it('неизвестный путь → 404', async () => {
     const res = await fetch(`${baseUrl}/nope`);
     expect(res.status).toBe(404);

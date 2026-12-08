@@ -1,4 +1,4 @@
-import { incidentKey } from "../incident.ts";
+import { buildIncidentKey } from "../incident.ts";
 import type { SdkEvent } from "../types.ts";
 
 export type Incident = { key: string; route: string; type: string; message: string; events: SdkEvent[] };
@@ -41,7 +41,7 @@ export function ingest(events: string, filters: IngestFilters = {}): IngestResul
 
     let key: string;
     try {
-      key = incidentKey(event);
+      key = buildIncidentKey(event);
     } catch {
       rejected.push({ line, error: "NO_IN_APP_FRAME" });
       return;

@@ -103,3 +103,10 @@ export function countingModel(inner: Model, pass: PassState, maxModelCalls: numb
         },
     };
 }
+
+// Модель по спецификации из запроса. provider проверен в check.ts, поэтому вариантов два.
+// pass — тот же объект, что уйдёт в investigate: ScriptedModel двигает в нём counter
+export async function modelFactory(spec: ModelSpec, pass: PassState): Promise<Model> {
+    if (spec.provider === "scripted") return new ScriptedModel(spec.replies ?? [], pass);
+    return createLiveModel(spec);
+}

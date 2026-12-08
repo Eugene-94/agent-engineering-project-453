@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { incidentKey } from "../src/incident.ts";
+import { buildIncidentKey } from "../src/incident.ts";
 import { ingest } from "../src/operations/ingest.ts";
 
 const FIXTURE = readFileSync("tests/fixtures/events.jsonl", "utf8");
@@ -40,7 +40,7 @@ describe("ingest", () => {
 
     expect(incidents).toEqual([
       {
-        key: incidentKey(original),
+        key: buildIncidentKey(original),
         route: original.tags.route,
         type: original.exception.values[0].type,
         message: original.exception.values[0].value,

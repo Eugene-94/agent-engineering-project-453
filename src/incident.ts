@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SdkEvent } from "./types.ts";
 
-export function incidentKey(event: SdkEvent): string {
+export function buildIncidentKey(event: SdkEvent): string {
 
     const frames = event.exception?.values?.map(val => val.stacktrace?.frames ?? []).flat() ?? [];
     const inAppFrames = frames.filter(f => f.in_app);

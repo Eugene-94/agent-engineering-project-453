@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { createRunState, DEFAULT_LIMITS } from "../agent/run-state.ts";
+import { configFrom, createRunState } from "../agent/run-state.ts";
 import { toolFunctions, type ToolFunctions } from "../agent/tools.ts";
 import type { Limits, Repository, SdkEvent, ToolResult } from "../types.ts";
 import { createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
@@ -47,10 +47,6 @@ export async function runTools(input: ToolsInput, workDir: string = DEFAULT_WORK
 }
 
 function limitsFrom(config: Partial<Limits> | undefined): Limits {
-  const pick = (value: unknown, fallback: number) =>
-    typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
-  return {
-    maxToolCalls: pick(config?.maxToolCalls, DEFAULT_LIMITS.maxToolCalls),
-    outputBytes: pick(config?.outputBytes, DEFAULT_LIMITS.outputBytes),
-  };
+  const { maxToolCalls, outputBytes } = configFrom(config);
+  return { maxToolCalls, outputBytes };
 }
