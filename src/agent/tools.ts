@@ -40,11 +40,20 @@ export function buildTools(event: SdkEvent, dir: string, state: RunState, limits
       tool({
         name: 'read_file',
         description: 'Read up to 80 lines of a file. Can read files inside the "src", "public", "tests" directories or the files "README.md", "Makefile", "package.json", "tsconfig.json". The file must be up to 128,000 bytes. Can respond with the errors PATH_DENIED, NOT_FOUND, FILE_LIMIT, LINE_LIMIT, INVALID_RANGE. to - from must be < 80',
-        parameters: z.object({
-            path: z.string().describe('Path relative to app root, e.g. src/search.ts'),
-            from: z.number().int().nullable().describe('First line, 1-based. null = 1'),
-            to:   z.number().int().nullable().describe('Last line, inclusive. null = from + 79'),
-        }),
+        // Обычная JSON-схема, не strict: from/to можно не присылать вовсе (контракт: тогда 1..80).
+        // zod-схема в SDK работает только в strict-режиме, где все поля обязательны, и вызов
+        // { path } без from/to SDK отклонил бы ещё до execute. Аргументы проверяет сам readFile.
+        parameters: {
+            type: 'object' as const,
+            properties: {
+                path: { type: 'string', description: 'Path relative to app root, e.g. src/search.ts' },
+                from: { type: ['integer', 'null'], description: 'First line, 1-based. Omit or null = 1' },
+                to:   { type: ['integer', 'null'], description: 'Last line, inclusive. Omit or null = from + 79' },
+            },
+            required: ['path'],
+            additionalProperties: true as const,
+        },
+        strict: false,
         execute: fns.read_file,
       }),
     ];

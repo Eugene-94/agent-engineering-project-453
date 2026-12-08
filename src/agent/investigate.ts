@@ -1,0 +1,96 @@
+import { Agent, Runner, type AgentInputItem, type Model } from "@openai/agents";
+import type { Config, PassState, SdkEvent, StageResult } from "../types.ts";
+import { DEFAULT_SYSTEM } from "./prompt.ts";
+import { buildTools } from "./tools.ts";
+import { createRunState } from "./run-state.ts";
+import { countingModel } from "./model.ts";
+import { validateReport, type Report } from "./report.ts";
+
+export async function investigate(args: {
+    event: SdkEvent;
+    dir: string;
+    incidentKey: string;
+    model: Model;
+    pass: PassState;
+    config: Config;
+  }): Promise<StageResult> {
+
+    const runState = createRunState();
+    const startCalls = args.pass.modelCalls;
+
+    const agent = new Agent({
+        name: 'investigate',
+        instructions: args.config.system ?? DEFAULT_SYSTEM,
+        model: countingModel(args.model, args.pass, args.config.maxModelCalls, runState),
+        tools: buildTools(args.event, args.dir, runState, {
+            maxToolCalls: args.config.maxToolCalls,
+            outputBytes: args.config.outputBytes,
+        }),
+    });
+
+    const runner = new Runner({ tracingDisabled: true });
+    const task = `Investigate incident ${ args.incidentKey }. Event id: ${ args.event.event_id }, route: ${args.event.tags?.route ?? "unknown"}. Return the final report as JSON.`;
+
+    let input: string | AgentInputItem[] = task;
+
+    const validationErrors: string[] = [];
+    let report: Report | null = null;
+    let stop = "TURN_BUDGET";
+
+    while (true) {
+        const turns = args.pass.modelCalls - startCalls;
+        const remaining = args.config.maxTurns - turns;
+        if (remaining <= 0) break;                      // бюджет ходов кончился → TURN_BUDGET
+
+        const result = await runner.run(agent, input, { maxTurns: remaining });
+        const raw = parseReport(String(result.finalOutput));
+        const evidenceIds = new Set(runState.evidence.keys());
+        const validation = validateReport(
+            raw,
+            { incidentKey: args.incidentKey, eventId: args.event.event_id, evidenceIds },
+        );
+
+        if (validation.ok) {
+            report = validation.report;
+            stop = "COMPLETE";
+            break;
+        }
+
+        const history: AgentInputItem[] =  result.history;
+        validationErrors.push(validation.code)
+        input = [...history, { role: 'user', content: rejectionMessage(validation.code, evidenceIds) }];
+    }
+
+    return {
+        stop,
+        report,
+        validationErrors,
+        evidence: [...runState.evidence.values()],
+        trace: runState.trace,
+        calls: runState.toolCalls,
+        turns: args.pass.modelCalls - startCalls,
+        inputTokens: null,
+        outputTokens: null,
+        toolsHash: "",          // пока заглушка
+    };
+}
+
+// Текст ответа модели → объект для validateReport.
+// Не разобралось → undefined, и validateReport вернёт INVALID_REPORT.
+function parseReport(text: string): unknown {
+    // Живая модель иногда оборачивает JSON в ```json ... ```
+    const cleaned = text.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "");
+    try {
+        return JSON.parse(cleaned);
+    } catch {
+        return undefined;
+    }
+}
+
+function rejectionMessage(code: string, evidenceIds: Set<string>): string {
+    return [
+      `Report rejected: ${code}.`,
+      `Available evidence ids: ${[...evidenceIds].join(", ") || "none"}.`,
+      "Return a corrected report as JSON only.",
+    ].join("\n");
+}

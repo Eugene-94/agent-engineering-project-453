@@ -1,6 +1,9 @@
-import type { Limits, RunState, ToolResult } from "../types.ts";
+import type { Config, Limits, RunState, ToolResult } from "../types.ts";
 
 export const DEFAULT_LIMITS: Limits = { maxToolCalls: 50, outputBytes: 26000 };
+export const DEFAULT_CONFIG: Config = {
+    maxTurns: 25, maxToolCalls: 50, maxModelCalls: 40, timeoutMs: 600_000, outputBytes: 26_000,
+};
 
 export const createRunState = (): RunState => ({
     toolCalls: 0,

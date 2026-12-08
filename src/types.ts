@@ -1,3 +1,5 @@
+import type { Report } from "./agent/report.ts";
+
 export type Frame = {
     filename?: string;
     function?: string;
@@ -72,3 +74,25 @@ export type ModelSpec = {
 };
 
 export type PassState = { counter: number; modelCalls: number };
+
+export type Config = {
+    maxTurns: number;        // 25   на этап
+    maxToolCalls: number;    // 50   на этап
+    maxModelCalls: number;   // 40   на весь проход
+    timeoutMs: number;       // 600000 на этап
+    outputBytes: number;     // 26000
+    system?: string;         // системная инструкция; нет → своя по умолчанию
+};
+
+export type StageResult = {
+    stop: string;                    // COMPLETE | TURN_BUDGET | TOOL_BUDGET | MODEL_BUDGET | TIME_BUDGET | EMPTY_MODEL_REPLY | MODEL_ERROR
+    report: Report | null;           // принятый отчёт или null
+    validationErrors: string[];      // по коду на каждый отклонённый отчёт, по порядку
+    evidence: Evidence[];
+    trace: TraceEntry[];
+    calls: number;                   // вызовы инструментов этапа (state.toolCalls)
+    turns: number;                   // обращения к модели на этом этапе
+    inputTokens: number | null;
+    outputTokens: number | null;
+    toolsHash: string;
+  };
