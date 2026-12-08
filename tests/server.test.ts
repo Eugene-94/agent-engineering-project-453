@@ -112,6 +112,22 @@ describe('HTTP server', () => {
     });
   });
 
+  it('POST /check publish_issue: без github → INVALID_INPUT', async () => {
+    const body = JSON.stringify({ operation: 'publish_issue', report: {}, evidence: [], incidentKey: 'k1' });
+    expect(await check(body)).toEqual({ error: 'INVALID_INPUT' });
+  });
+
+  it('POST /check publish_issue: шаблон курса → GITHUB_TARGET_DENIED', async () => {
+    const body = JSON.stringify({
+      operation: 'publish_issue',
+      report: {},
+      evidence: [],
+      incidentKey: 'k1',
+      github: { repository: 'hexlet-components/incident-lab' },
+    });
+    expect(await check(body)).toEqual({ error: 'GITHUB_TARGET_DENIED' });
+  });
+
   it('неизвестный путь → 404', async () => {
     const res = await fetch(`${baseUrl}/nope`);
     expect(res.status).toBe(404);

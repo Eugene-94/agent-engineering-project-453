@@ -1,5 +1,6 @@
 import { ingest, type IngestFilters } from "./operations/ingest.ts";
 import { runInvestigate, type InvestigateInput } from "./operations/investigate.ts";
+import { publishIssue, type PublishIssueInput } from "./operations/publish-issue.ts";
 import { runTools, type ToolsInput } from "./operations/tools.ts";
 
 type Body = Record<string, unknown>;
@@ -21,6 +22,8 @@ export async function handleCheck(body: unknown): Promise<unknown> {
       return checkTools(body);
     case "investigate":
       return checkInvestigate(body);
+    case "publish_issue":
+      return checkPublishIssue(body);
     default:
       return { error: "UNKNOWN_OPERATION" };
   }
@@ -67,6 +70,25 @@ function checkInvestigate(body: Body) {
 
   // Ответы скрипта глубже не проверяем: кривой ответ сам остановит этап (EMPTY_MODEL_REPLY, INVALID_REPORT)
   return runInvestigate(body as unknown as InvestigateInput);
+}
+
+function checkPublishIssue(body: Body) {
+  // Ключ попадает в HTML-комментарий issue: только безопасные символы, иначе "-->" сломал бы маркер
+  if (typeof body.incidentKey !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(body.incidentKey)) {
+    return { error: "INVALID_INPUT" };
+  }
+  if (!Array.isArray(body.evidence) || !body.evidence.every((e) => isObject(e) && typeof e.id === "string")) {
+    return { error: "INVALID_INPUT" };
+  }
+  if (!isObject(body.github) || typeof body.github.repository !== "string") {
+    return { error: "INVALID_INPUT" };
+  }
+  if (body.github.apiBase !== undefined && typeof body.github.apiBase !== "string") {
+    return { error: "INVALID_INPUT" };
+  }
+
+  // report не проверяем здесь: его разбирает validateReport и вернёт INVALID_REPORT
+  return publishIssue(body as unknown as PublishIssueInput);
 }
 
 function isObject(value: unknown): value is Body {
