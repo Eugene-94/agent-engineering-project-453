@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { tool } from "@openai/agents";
 import type { Limits, RunState, SdkEvent } from "../types.ts";
 import { readEvent } from "../tools/event-reader.ts";
@@ -57,4 +58,16 @@ export function buildTools(event: SdkEvent, dir: string, state: RunState, limits
         execute: fns.read_file,
       }),
     ];
+}
+/**
+ * Отпечаток набора инструментов: что именно видела модель (имена, описания, схемы).
+ * Поменяли описание или схему — поменялся хеш, и запуски с разными инструментами не спутать.
+ */
+type ToolShape = { name: string; description: string; parameters: unknown; strict: boolean };
+
+export function toolsHash(tools: readonly ToolShape[]): string {
+    const shape = tools
+        .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters, strict: t.strict }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    return createHash("sha256").update(JSON.stringify(shape)).digest("hex");
 }

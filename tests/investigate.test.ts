@@ -5,7 +5,8 @@ import type { Model } from "@openai/agents";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { investigate } from "../src/agent/investigate.ts";
 import { ScriptedModel } from "../src/agent/model.ts";
-import { DEFAULT_CONFIG } from "../src/agent/run-state.ts";
+import { buildTools, toolsHash } from "../src/agent/tools.ts";
+import { createRunState, DEFAULT_CONFIG } from "../src/agent/run-state.ts";
 import { readFile } from "../src/tools/file-reader.ts";
 import type { Config, ModelReply, SdkEvent } from "../src/types.ts";
 
@@ -165,5 +166,126 @@ describe("investigate: повтор при отклонённом отчёте",
     expect(String(last?.content)).toContain(sourceId());
     // история первой попытки тоже передана: там есть вызов read_file
     expect(JSON.stringify(items)).toContain("read_file");
+  });
+});
+
+describe("investigate: остановка по бюджетам и ошибкам", () => {
+  // модель, которая бесконечно читает событие
+  const LOOP: ModelReply = { calls: [{ id: "c", name: "read_event", arguments: {} }] };
+
+  // модель-обёртка с произвольным поведением getResponse
+  function customModel(getResponse: Model["getResponse"]): Model {
+    return {
+      getResponse,
+      getStreamedResponse() {
+        throw new Error("not used");
+      },
+    };
+  }
+
+  async function runWith(model: Model, config: Partial<Config> = {}) {
+    const pass = { counter: 0, modelCalls: 0 };
+    return investigate({ event: EVENT, dir, incidentKey: KEY, model, pass, config: { ...DEFAULT_CONFIG, ...config } });
+  }
+
+  it("зацикленная модель → TURN_BUDGET без исключения, собранное сохранено", async () => {
+    const result = await runScript([LOOP], { maxTurns: 3 });
+
+    expect(result.stop).toBe("TURN_BUDGET");
+    expect(result.report).toBeNull();
+    expect(result.turns).toBe(3);
+    expect(result.evidence.map((e) => e.id)).toEqual(["event:e1"]);
+    expect(result.trace.length).toBeGreaterThan(0);
+  });
+
+  it("инструменты кончились → TOOL_BUDGET", async () => {
+    const result = await runScript([LOOP], { maxToolCalls: 2 });
+
+    expect(result.stop).toBe("TOOL_BUDGET");
+    expect(result.calls).toBe(2);
+    expect(result.report).toBeNull();
+  });
+
+  it("TOOL_BUDGET важнее TURN_BUDGET, если оба кончились", async () => {
+    const result = await runScript([LOOP], { maxToolCalls: 2, maxTurns: 3 });
+
+    expect(result.stop).toBe("TOOL_BUDGET");
+  });
+
+  it("вызовы модели кончились → MODEL_BUDGET", async () => {
+    const result = await runScript([LOOP], { maxModelCalls: 2 });
+
+    expect(result.stop).toBe("MODEL_BUDGET");
+    expect(result.turns).toBe(2);
+  });
+
+  it("пустой ответ → EMPTY_MODEL_REPLY, evidence первого хода сохранены", async () => {
+    const result = await runScript([READ_EVENT, { calls: [] }]);
+
+    expect(result.stop).toBe("EMPTY_MODEL_REPLY");
+    expect(result.evidence.map((e) => e.id)).toEqual(["event:e1"]);
+  });
+
+  it("медленная модель → TIME_BUDGET", async () => {
+    const scripted = new ScriptedModel([LOOP], { counter: 0, modelCalls: 0 });
+    const slow = customModel(async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      return scripted.getResponse();
+    });
+
+    const result = await runWith(slow, { timeoutMs: 50 });
+
+    expect(result.stop).toBe("TIME_BUDGET");
+  });
+
+  it("таймаут общий на все попытки этапа, а не на каждую", async () => {
+    // каждый ответ 40 мс, отчёт всегда плохой: одна попытка укладывается в 100 мс, все вместе — нет
+    const scripted = new ScriptedModel([{ calls: [], report: "плохой" }], { counter: 0, modelCalls: 0 });
+    const slowish = customModel(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      return scripted.getResponse();
+    });
+
+    const result = await runWith(slowish, { timeoutMs: 100 });
+
+    expect(result.stop).toBe("TIME_BUDGET");
+    expect(result.validationErrors.length).toBeGreaterThan(0);
+  });
+
+  it("прочая ошибка модели (сеть, 401) → MODEL_ERROR", async () => {
+    const broken = customModel(async () => {
+      throw new Error("network");
+    });
+
+    const result = await runWith(broken);
+
+    expect(result.stop).toBe("MODEL_ERROR");
+    expect(result.report).toBeNull();
+  });
+});
+
+describe("toolsHash", () => {
+  const tools = () => buildTools(EVENT, dir, createRunState());
+
+  it("в результате этапа — sha256 набора инструментов", async () => {
+    const result = await runScript([READ_EVENT, READ_FILE, { calls: [], report: goodReport() }]);
+
+    expect(result.toolsHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.toolsHash).toBe(toolsHash(tools()));
+  });
+
+  it("не зависит от события, каталога и порядка инструментов", () => {
+    const other = buildTools({ event_id: "other" } as SdkEvent, "/elsewhere", createRunState());
+
+    expect(toolsHash(other)).toBe(toolsHash(tools()));
+    expect(toolsHash([...tools()].reverse())).toBe(toolsHash(tools()));
+  });
+
+  it("меняется, если поменять описание или схему", () => {
+    const [first, ...rest] = tools();
+    if (!first) throw new Error("no tools");
+
+    expect(toolsHash([{ ...first, description: first.description + "!" }, ...rest])).not.toBe(toolsHash(tools()));
+    expect(toolsHash([{ ...first, parameters: { type: "object" } }, ...rest])).not.toBe(toolsHash(tools()));
   });
 });
