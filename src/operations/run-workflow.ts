@@ -37,15 +37,28 @@ export type Run = {
   toolsHash?: string;
 };
 
+/**
+ * Стадия — достигнутая веха инцидента, а не название фазы. Порядок важен:
+ * повторный запуск не откатывает стадию назад (неудачное повторное расследование
+ * не отменяет уже открытый issue). Следующие этапы добавят сюда свои вехи (PR, CI).
+ */
+export const STAGES = ["started", "investigated", "issue_opened"] as const;
+export type Stage = (typeof STAGES)[number];
+
+/** Ссылка на issue и куда он опубликован (OWNER/NAME): чужую ссылку не переносим. */
+export type StatePublication = Publication & { repository: string };
+
 /** Файл statePath. Ключей доступа здесь нет и быть не может: таких полей нет в типе. */
 export type WorkflowState = {
   repository: string;
   incidentKey: string;
   release: string;
-  stage: Phase;
+  stage: Stage;
+  lastStop: string; // исход последнего запуска, в том числе неудачного
+  decision?: "repair" | "needs_context"; // из последнего принятого отчёта
   baseSha: string;
   updatedAt: string;
-  publication?: Publication;
+  publication?: StatePublication;
 };
 
 /**
@@ -91,6 +104,11 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
   if (input.statePath) {
     const loaded = readState(input.statePath);
     if (loaded === "MISMATCH" || (loaded && !sameIdentity(loaded, identity))) {
+      return finish({ stop: "STATE_INPUT_MISMATCH", incidentKey });
+    }
+    // Issue уже опубликован в другом репозитории GitHub — это состояние не наше
+    const publishedTo = loaded?.publication?.repository;
+    if (publishedTo && input.github && publishedTo.toLowerCase() !== input.github.repository.toLowerCase()) {
       return finish({ stop: "STATE_INPUT_MISMATCH", incidentKey });
     }
     previous = loaded;
@@ -147,13 +165,19 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
 
     // При dryRun состояние публикации не создаётся и не заменяется
     if (input.statePath && !input.dryRun) {
-      const keptPublication = publication ?? previous?.publication;
+      const report = investigation.report;
+      const reached: Stage = publication ? "issue_opened" : report ? "investigated" : "started";
+      const kept =
+        publication && input.github ? { ...publication, repository: input.github.repository } : previous?.publication;
+      const decision = report ? (report.decision ?? "repair") : previous?.decision;
       writeState(input.statePath, {
         ...identity,
-        stage: "investigate",
+        stage: laterStage(previous?.stage, reached),
+        lastStop: stop,
+        ...(decision ? { decision } : {}),
         baseSha: ws.baseSha,
         updatedAt: new Date().toISOString(),
-        ...(keptPublication ? { publication: keptPublication } : {}),
+        ...(kept ? { publication: kept } : {}),
       });
     }
 
@@ -197,11 +221,31 @@ function sameIdentity(state: WorkflowState, id: Pick<WorkflowState, "repository"
   return state.repository === id.repository && state.incidentKey === id.incidentKey && state.release === id.release;
 }
 
-// url — как есть; files — хеш содержимого, иначе один и тот же комплект не узнать
-function repositoryId(repository: Repository): string {
-  if (repository.url) return `url:${repository.url}`;
+/** Стадия не откатывается. Неизвестная (старый формат файла, "investigate") считается началом. */
+function laterStage(previous: string | undefined, reached: Stage): Stage {
+  const prev = STAGES.indexOf(previous as Stage);
+  return prev > STAGES.indexOf(reached) ? STAGES[prev]! : reached;
+}
+
+// url — без логина и пароля (https://TOKEN@github.com/… не должен попасть в файл);
+// files — хеш содержимого, иначе один и тот же комплект не узнать
+export function repositoryId(repository: Repository): string {
+  if (repository.url) return `url:${withoutCredentials(repository.url)}`;
   const files = Object.entries(repository.files ?? {}).sort(([a], [b]) => a.localeCompare(b));
   return `files:${sha256(JSON.stringify(files))}`;
+}
+
+// Локальный путь ("../incident-lab") — не URL, остаётся как есть
+function withoutCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString();
+  } catch {
+    return url;
+  }
 }
 
 // ---------- мелочи ----------

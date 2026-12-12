@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildIncidentKey } from "../src/incident.ts";
-import { runWorkflow, type Run, type RunInput } from "../src/operations/run-workflow.ts";
+import { issueMarker } from "../src/operations/publish-issue.ts";
+import { repositoryId, runWorkflow, type Run, type RunInput } from "../src/operations/run-workflow.ts";
 import { runTools } from "../src/operations/tools.ts";
 import type { ModelReply, SdkEvent } from "../src/types.ts";
 import { startFakeGithub, type FakeGithub } from "./helpers/fake-github.ts";
@@ -260,9 +261,11 @@ describe("runWorkflow: statePath", () => {
     expect(state).toMatchObject({
       incidentKey: KEY,
       release: "rel-1",
-      stage: "investigate",
+      stage: "issue_opened",
+      lastStop: "ISSUE_OPENED",
+      decision: "repair",
       baseSha: result.baseSha,
-      publication: result.publication,
+      publication: { ...result.publication, repository: "student/incident-lab" },
     });
     expect(state.repository).toMatch(/^files:[0-9a-f]{64}$/);
     expect(raw).not.toContain("secret-token");
@@ -287,7 +290,10 @@ describe("runWorkflow: statePath", () => {
     const first = await run(runInput(replies, { github: github(), statePath }));
     await run(runInput(replies, { statePath }));
 
-    expect(JSON.parse(readFileSync(statePath, "utf8")).publication).toEqual(first.publication);
+    expect(JSON.parse(readFileSync(statePath, "utf8")).publication).toEqual({
+      ...first.publication,
+      repository: "student/incident-lab",
+    });
   });
 
   it.each([
@@ -311,5 +317,128 @@ describe("runWorkflow: statePath", () => {
     writeFileSync(statePath, "{ not json");
 
     expect((await run(runInput([READ_EVENT], { statePath }))).stop).toBe("STATE_INPUT_MISMATCH");
+  });
+});
+
+describe("runWorkflow: стадия и ссылки в состоянии (шаг 4)", () => {
+  const statePath = () => path.join(workDir, "state.json");
+  const readState = () => JSON.parse(readFileSync(statePath(), "utf8")) as Record<string, unknown>;
+
+  it("без github → investigated", async () => {
+    await run(runInput(await goodReplies(), { statePath: statePath() }));
+
+    expect(readState()).toMatchObject({ stage: "investigated", lastStop: "INVESTIGATED", decision: "repair" });
+    expect(readState()).not.toHaveProperty("publication");
+  });
+
+  it("неудачный повтор не откатывает стадию и не теряет ссылку", async () => {
+    const first = await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+    await run(runInput([READ_EVENT], { github: github(), statePath: statePath(), config: { maxToolCalls: 2 } }));
+
+    expect(readState()).toMatchObject({
+      stage: "issue_opened",
+      lastStop: "TOOL_BUDGET",
+      publication: { ...first.publication, repository: "student/incident-lab" },
+    });
+  });
+
+  it("needs_context → issue_opened и decision в состоянии", async () => {
+    const needs = { ...report([await sourceId()]), decision: "needs_context" };
+    await run(runInput([READ_EVENT, READ_FILE, { calls: [], report: needs }], { github: github(), statePath: statePath() }));
+
+    expect(readState()).toMatchObject({ stage: "issue_opened", lastStop: "NEEDS_CONTEXT", decision: "needs_context" });
+  });
+
+  it("issue опубликован в другом репозитории GitHub → STATE_INPUT_MISMATCH, в GitHub ни одного запроса", async () => {
+    await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+    gh.reset();
+
+    const other = { repository: "someone-else/incident-lab", apiBase: gh.apiBase };
+    const result = await run(runInput([READ_EVENT], { github: other, statePath: statePath() }));
+
+    expect(result.stop).toBe("STATE_INPUT_MISMATCH");
+    expect(gh.requests).toHaveLength(0);
+    expect(workCopies()).toEqual([]);
+  });
+
+  it("тот же репозиторий в другом регистре — тот же репозиторий", async () => {
+    await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+    const upper = { repository: "Student/Incident-Lab", apiBase: gh.apiBase };
+
+    expect((await run(runInput(await goodReplies(), { github: upper, statePath: statePath() }))).stop).toBe("ISSUE_OPENED");
+    expect(gh.issues).toHaveLength(1);
+  });
+
+  it("файл старого формата (stage=investigate, publication без repository) читается и обновляется", async () => {
+    await run(runInput(await goodReplies(), { statePath: statePath() }));
+    const { lastStop: _l, decision: _d, ...old } = readState();
+    writeFileSync(statePath(), JSON.stringify({ ...old, stage: "investigate", publication: { issueUrl: "u", issueNumber: 7 } }));
+
+    const result = await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+
+    expect(result.stop).toBe("ISSUE_OPENED");
+    expect(readState()).toMatchObject({ stage: "issue_opened", publication: { issueNumber: 1, repository: "student/incident-lab" } });
+  });
+});
+
+describe("runWorkflow: восстановление ссылки на issue (шаг 4)", () => {
+  const statePath = () => path.join(workDir, "state.json");
+  const readState = () => JSON.parse(readFileSync(statePath(), "utf8")) as Record<string, unknown>;
+
+  it("ответ потерян после записи (502) → ссылка восстановлена в результате и в состоянии, issue один", async () => {
+    gh.faults = 1;
+    const result = await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+
+    expect(result.stop).toBe("ISSUE_OPENED");
+    expect(result.publication).toEqual({ issueUrl: "http://github.test/o/n/issues/1", issueNumber: 1 });
+    expect(gh.issues).toHaveLength(1);
+    expect(readState()).toMatchObject({ stage: "issue_opened", publication: { issueNumber: 1 } });
+  });
+
+  it("процесс упал после записи в GitHub, но до файла состояния → повтор находит issue, новый не создаёт", async () => {
+    // Issue с маркером инцидента уже есть, а файла состояния нет
+    gh.issues.push({ number: 1, html_url: "http://github.test/o/n/issues/1", title: "t", body: `x\n\n${issueMarker(KEY)}` });
+
+    const result = await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+
+    expect(result.publication?.issueNumber).toBe(1);
+    expect(gh.posts()).toBe(0);
+    expect(readState()).toMatchObject({ stage: "issue_opened", publication: { issueNumber: 1 } });
+  });
+
+  it("три запуска подряд (каждый читает только файл и GitHub) → в GitHub одна задача", async () => {
+    const replies = await goodReplies();
+    for (let i = 0; i < 3; i++) {
+      expect((await run(runInput(replies, { github: github(), statePath: statePath() }))).stop).toBe("ISSUE_OPENED");
+    }
+    expect(gh.issues).toHaveLength(1);
+    expect(gh.posts()).toBe(1);
+  });
+
+  it("dryRun после настоящего запуска: файл состояния не изменился, в GitHub ни одного запроса", async () => {
+    await run(runInput(await goodReplies(), { github: github(), statePath: statePath() }));
+    const before = readFileSync(statePath(), "utf8");
+    gh.reset();
+
+    const result = await run(runInput(await goodReplies(), { github: github(), statePath: statePath(), dryRun: true }));
+
+    expect(result.stop).toBe("DRY_RUN");
+    expect(result.investigation?.report).not.toBeNull(); // отчёт в результате есть
+    expect(gh.requests).toHaveLength(0);
+    expect(readFileSync(statePath(), "utf8")).toBe(before);
+  });
+});
+
+describe("repositoryId: без секретов", () => {
+  it("логин и пароль из url не попадают в идентичность", () => {
+    const id = repositoryId({ url: "https://x-access-token:ghp_SECRET@github.com/me/incident-lab.git" });
+
+    expect(id).toBe("url:https://github.com/me/incident-lab.git");
+    expect(id).not.toContain("ghp_SECRET");
+  });
+
+  it("обычный url и локальный путь — как есть (старые файлы состояния остаются своими)", () => {
+    expect(repositoryId({ url: "https://github.com/me/incident-lab.git" })).toBe("url:https://github.com/me/incident-lab.git");
+    expect(repositoryId({ url: "../incident-lab" })).toBe("url:../incident-lab");
   });
 });

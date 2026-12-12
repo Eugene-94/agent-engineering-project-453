@@ -88,6 +88,55 @@ make run INPUT=var/run-input.json
 
 Повторный запуск того же инцидента не создаёт второй issue: ключ инцидента хранится в теле issue, и перед созданием агент ищет прежний.
 
+### Состояние инцидента (`statePath`)
+
+Один инцидент может пройти через несколько запусков. Файл `statePath` хранит его идентичность и внешние ссылки. Пример:
+
+```json
+{
+  "repository": "url:../incident-lab",
+  "incidentKey": "1c5762812086…",
+  "release": "e70da0eb…",
+  "stage": "issue_opened",
+  "lastStop": "ISSUE_OPENED",
+  "decision": "repair",
+  "baseSha": "e70da0eb…",
+  "updatedAt": "2026-12-12T17:38:25.582Z",
+  "publication": { "issueUrl": "https://github.com/OWNER/incident-lab/issues/1", "issueNumber": 1, "repository": "OWNER/incident-lab" }
+}
+```
+
+- `stage` — достигнутая веха: `started` → `investigated` → `issue_opened`. Неудачный повтор стадию не откатывает и ссылку не теряет, его исход виден в `lastStop`.
+- Файл пишется через временный файл и `rename`. В нём нет токенов, ответов API и окружения; из `repository.url` убираются логин и пароль.
+- Другой репозиторий приложения, ключ, `release` или issue, опубликованный в другом репозитории GitHub, дают `STATE_INPUT_MISMATCH`: чужое состояние не используется.
+- Файл хранит ссылки, но источником правды остаётся GitHub: перед записью агент ищет issue по ключу. Если ответ на создание потерян (запись прошла, пришёл 502), агент сразу проверяет GitHub, а повторный запуск находит issue и восстанавливает ссылку в файле.
+- `dryRun` выполняет расследование и возвращает отчёт (CLI сохраняет его в `logs/`), но не обращается к GitHub и не трогает файл состояния.
+
+### Ручная проверка повторов с подставным GitHub
+
+Подставной GitHub хранит данные в памяти: между запусками перезапускается **агент**, а не он.
+
+```bash
+# 1. Подставной GitHub (адрес из вывода → github.apiBase во входе, statePath: var/incident-state.json)
+npx @hexlet/agent-engineering-incident-agent-server start --repo ../incident-lab
+
+# 2. Два запуска подряд, затем тот же вход через перезапущенный сервер агента
+make run INPUT=var/run-input.json
+make run INPUT=var/run-input.json
+make start   # в другом терминале
+curl -X POST localhost:8080/check -d "{\"operation\":\"run\",\"input\":$(cat var/run-input.json)}"
+curl <адрес>/__control/state          # issues: ровно один
+
+# 3. Потеря ответа: перезапустите подставной GitHub (чистое состояние), удалите файл состояния, затем
+curl -X POST <адрес>/__control/faults -d '{"method":"POST","path":"/issues","times":1}'
+make run INPUT=var/run-input.json     # ISSUE_OPENED, ссылка в файле состояния
+curl <адрес>/__control/state          # calls: GET, POST (502), GET; issues: один
+
+# 4. dryRun: "dryRun": true во входе → DRY_RUN, calls не прибавились, файл состояния не изменился
+```
+
+Порядок проверен на подставном сервере курса 12.12.2026 со скриптовой моделью: три запуска (два через CLI, один через перезапущенный сервер) дали один issue; при потере ответа журнал вызовов `GET /issues`, `POST /issues` (502), `GET /issues`, ссылка восстановлена; `dryRun` не сделал ни одного запроса.
+
 ### Подставной GitHub для локальной проверки
 
 ```bash
