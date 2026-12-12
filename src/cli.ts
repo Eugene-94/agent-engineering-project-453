@@ -2,10 +2,12 @@
  * Запуск workflow из командной строки: make run INPUT=var/run-input.json
  * Файл содержит то же, что поле input у POST /check run.
  * Секреты (MODEL_API_KEY, GITHUB_TOKEN) — только из окружения (.env), не из файла.
+ * Результат печатается в stdout и сохраняется журналом в logs/ (путь — в stderr).
  */
 import { readFileSync } from "node:fs";
 import { runInputError } from "./input.ts";
 import { runWorkflow, type RunInput } from "./operations/run-workflow.ts";
+import { saveRunLog } from "./run-log.ts";
 
 const USAGE = "usage: node src/cli.ts run <input.json>";
 
@@ -32,6 +34,7 @@ async function main(argv: string[]): Promise<number> {
 
   const result = await runWorkflow(input as RunInput);
   console.log(JSON.stringify(result, null, 2));
+  console.error(`run log: ${saveRunLog(result)}`);
   return "error" in result ? 1 : 0;
 }
 
