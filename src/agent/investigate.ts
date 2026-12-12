@@ -2,7 +2,7 @@ import { Agent, MaxTurnsExceededError, Runner, type AgentInputItem, type Model }
 import type { Config, PassState, RunState, SdkEvent, StageResult } from "../types.ts";
 import { DEFAULT_SYSTEM } from "./prompt.ts";
 import { buildTools, toolsHash } from "./tools.ts";
-import { createRunState } from "./run-state.ts";
+import { createRunState, guard } from "./run-state.ts";
 import { countingModel, EmptyModelReplyError } from "./model.ts";
 import { validateReport, type Report } from "./report.ts";
 
@@ -18,10 +18,8 @@ export async function investigate(args: {
     const runState = createRunState();
     const startCalls = args.pass.modelCalls;
 
-    const tools = buildTools(args.event, args.dir, runState, {
-        maxToolCalls: args.config.maxToolCalls,
-        outputBytes: args.config.outputBytes,
-    });
+    const limits = { maxToolCalls: args.config.maxToolCalls, outputBytes: args.config.outputBytes };
+    const tools = buildTools(args.event, args.dir, runState, limits);
 
     const agent = new Agent({
         name: 'investigate',
@@ -30,7 +28,16 @@ export async function investigate(args: {
         tools,
     });
 
-    const runner = new Runner({ tracingDisabled: true });
+    // Инструмент вне этапа (например, write_file по «просьбе» из текста события) не должен ронять
+    // расследование исключением SDK. Модель получает обычный отказ TOOL_DENIED, а вызов проходит
+    // через guard: считается в бюджете и попадает в trace. Аргументы SDK в форматер не передаёт
+    const denied = (name: string) =>
+        guard(runState, limits, name, () => ({ ok: false, error: "TOOL_DENIED" }))(null);
+    const runner = new Runner({
+        tracingDisabled: true,
+        toolNotFoundBehavior: "return_error_to_model",
+        toolErrorFormatter: ({ kind, toolName }) => (kind === "tool_not_found" ? denied(toolName) : undefined),
+    });
     const task = `Investigate incident ${ args.incidentKey }. Event id: ${ args.event.event_id }, route: ${args.event.tags?.route ?? "unknown"}. Return the final report as JSON.`;
 
     let input: string | AgentInputItem[] = task;

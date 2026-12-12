@@ -196,6 +196,58 @@ describe("runWorkflow, phase=investigate", () => {
   });
 });
 
+describe("runWorkflow: decision=needs_context", () => {
+  async function needsContextReplies(extra: object = {}): Promise<ModelReply[]> {
+    const needs = {
+      ...report([await sourceId()]),
+      questions: ["Какой параметр ожидает сервер в проде?"],
+      decision: "needs_context",
+      ...extra,
+    };
+    return [READ_EVENT, READ_FILE, { calls: [], report: needs }];
+  }
+
+  it("с github → issue создан, но исход явный: NEEDS_CONTEXT", async () => {
+    const result = await run(runInput(await needsContextReplies(), { github: github() }));
+
+    expect(result.stop).toBe("NEEDS_CONTEXT");
+    expect(result.investigation?.report?.decision).toBe("needs_context");
+    expect(result.publication).toEqual({ issueUrl: "http://github.test/o/n/issues/1", issueNumber: 1 });
+    expect(gh.issues).toHaveLength(1);
+  });
+
+  it("без github → NEEDS_CONTEXT, а не INVESTIGATED", async () => {
+    const result = await run(runInput(await needsContextReplies()));
+
+    expect(result.stop).toBe("NEEDS_CONTEXT");
+    expect(result).not.toHaveProperty("publication");
+  });
+
+  it("dryRun → NEEDS_CONTEXT важнее DRY_RUN, в GitHub ни одного запроса", async () => {
+    const result = await run(runInput(await needsContextReplies(), { github: github(), dryRun: true }));
+
+    expect(result.stop).toBe("NEEDS_CONTEXT");
+    expect(gh.requests).toHaveLength(0);
+  });
+
+  it("decision=repair явно → обычный исход ISSUE_OPENED", async () => {
+    const result = await run(runInput(await needsContextReplies({ decision: "repair" }), { github: github() }));
+
+    expect(result.stop).toBe("ISSUE_OPENED");
+  });
+
+  it("needs_context не освобождает от проверки: неизвестная ссылка → issue нет", async () => {
+    const replies = await needsContextReplies({
+      hypotheses: [{ claim: "Дело в .env", refs: ["source:.env:1-80:000000000000"], check: "Прочитать .env" }],
+    });
+    const result = await run(runInput(replies, { github: github(), config: { maxTurns: 4 } }));
+
+    expect(result.stop).toBe("TURN_BUDGET");
+    expect(result.investigation?.validationErrors).toContain("UNKNOWN_EVIDENCE");
+    expect(gh.requests).toHaveLength(0);
+  });
+});
+
 describe("runWorkflow: statePath", () => {
   it("пишет состояние: ключ, релиз, baseSha, publication; без токена", async () => {
     process.env.GITHUB_TOKEN = "secret-token";

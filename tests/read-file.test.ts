@@ -41,6 +41,13 @@ beforeAll(() => {
 
   writeFileSync(path.join(outside, "secret.txt"), "top secret\n");
   symlinkSync(path.join(outside, "secret.txt"), path.join(root, "src/link.ts"));
+
+  // Симлинки внутри приложения: цель в root, но читать её нельзя
+  symlinkSync("../.env", path.join(root, "src/env.ts"));
+  symlinkSync("../.git/config", path.join(root, "src/git.ts"));
+  symlinkSync("../scripts", path.join(root, "src/scripts"));
+  // Симлинк на разрешённый файл
+  symlinkSync("search.ts", path.join(root, "src/alias.ts"));
 });
 
 afterAll(() => {
@@ -158,5 +165,21 @@ describe("readFile: PATH_DENIED", () => {
 
   it("симлинк из src наружу", () => {
     expect(readFile(root, { path: "src/link.ts" })).toEqual({ ok: false, error: "PATH_DENIED" });
+  });
+
+  // Присланный путь разрешён, цель внутри root, но сама цель запрещена
+  it.each([
+    ["src/env.ts", "→ .env"],
+    ["src/git.ts", "→ .git/config"],
+    ["src/scripts/traffic.ts", "через симлинк-каталог → scripts/"],
+  ])("симлинк внутри приложения: %s %s", (p) => {
+    expect(readFile(root, { path: p })).toEqual({ ok: false, error: "PATH_DENIED" });
+  });
+
+  it("симлинк на разрешённый файл читается, в id — присланный путь", () => {
+    const result = readFile(root, { path: "src/alias.ts" });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.lines).toEqual(SEARCH_TS.split("\n"));
+    expect(result.evidence?.[0]?.id).toMatch(/^source:src\/alias\.ts:1-80:/);
   });
 });

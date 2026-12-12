@@ -33,12 +33,14 @@ export function readFile(root: string, args: ReadFileArgs): ToolResult<FileSlice
     return { ok: false, error: "PATH_DENIED" };
   }
 
-  // 3. Реальный путь на диске: защита от выхода из root через симлинки
+  // 3. Реальный путь на диске. Симлинк может вести наружу (../secret)
+  //    или внутрь на запрещённое (src/x.ts -> ../.env), поэтому то же правило
+  //    применяем к пути цели относительно root, а не только к присланному
   let realFile: string;
   try {
     const realRoot = realpathSync(root);
     realFile = realpathSync(path.resolve(realRoot, args.path));
-    if (!realFile.startsWith(realRoot + path.sep)) {
+    if (!isAllowedPath(path.relative(realRoot, realFile).split(path.sep).join("/"))) {
       return { ok: false, error: "PATH_DENIED" };
     }
   } catch {

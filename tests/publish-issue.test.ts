@@ -60,6 +60,15 @@ describe("publishIssue", () => {
     expect(gh.requests.every((r) => r.url.startsWith("/repos/student/incident-lab/issues"))).toBe(true);
   });
 
+  it("decision=needs_context → в issue заметная пометка; без него пометки нет", async () => {
+    await publishIssue(input({ report: { ...REPORT, decision: "needs_context" } }));
+    expect(gh.issues[0]?.body).toMatch(/^\*\*Нужен контекст\.\*\*/);
+
+    gh.reset();
+    await publishIssue(input());
+    expect(gh.issues[0]?.body).not.toContain("Нужен контекст");
+  });
+
   it("повторный вызов возвращает тот же issue, второй не создаётся", async () => {
     const first = await publishIssue(input());
     const second = await publishIssue(input());

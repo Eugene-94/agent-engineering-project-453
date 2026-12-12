@@ -62,6 +62,9 @@ export function issueBody(report: Report, marker: string): string {
   const refs = (ids: string[]) => ids.map((id) => `\`${id}\``).join(", ");
   const sections: string[] = [];
 
+  if (report.decision === "needs_context") {
+    sections.push("**Нужен контекст.** Агент не смог установить причину по доступному коду. Ответьте на вопросы ниже.");
+  }
   if (report.facts.length > 0) {
     sections.push(["## Факты", ...report.facts.map((f) => `- ${f.claim} (${refs(f.refs)})`)].join("\n"));
   }

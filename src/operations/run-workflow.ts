@@ -118,12 +118,18 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
     let stop: string;
     let publication: Publication | undefined;
 
+    // needs_context — явный исход: агент не понял причину, и дальше (к исправлению) проход не идёт.
+    // Issue всё равно публикуется: вопросы из отчёта — то, на что должен ответить человек.
+    // Ошибка публикации (GITHUB_ERROR) важнее: issue, на который рассчитывали, не создан
+    const needsContext = investigation.report?.decision === "needs_context";
+    const outcome = (normal: string) => (needsContext ? "NEEDS_CONTEXT" : normal);
+
     if (investigation.report === null) {
       stop = investigation.stop; // отчёт не принят: TURN_BUDGET, TOOL_BUDGET, EMPTY_MODEL_REPLY…
     } else if (input.dryRun) {
-      stop = "DRY_RUN";
+      stop = outcome("DRY_RUN");
     } else if (!input.github) {
-      stop = "INVESTIGATED";
+      stop = outcome("INVESTIGATED");
     } else {
       const published = await publishIssue({
         report: investigation.report,
@@ -134,7 +140,7 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
       if ("error" in published) {
         stop = published.error;
       } else {
-        stop = "ISSUE_OPENED";
+        stop = outcome("ISSUE_OPENED");
         publication = published;
       }
     }
