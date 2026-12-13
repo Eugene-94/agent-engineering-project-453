@@ -260,8 +260,8 @@ describe("набор инструментов по этапам", () => {
     expect(toolFunctions(event, "/app", createRunState()).write_file).toBeUndefined();
   });
 
-  it("исправление получает write_file", () => {
-    expect(names("repair")).toEqual(["read_event", "list_files", "read_file", "write_file"]);
+  it("исправление получает write_file и run_checks", () => {
+    expect(names("repair")).toEqual(["read_event", "list_files", "read_file", "write_file", "run_checks"]);
   });
 
   it("у наборов разные toolsHash: по запуску видно, какие инструменты были у модели", () => {
@@ -269,14 +269,14 @@ describe("набор инструментов по этапам", () => {
     expect(hash("repair")).not.toBe(hash("investigate"));
   });
 
-  it("write_file идёт через guard: считается в бюджете и попадает в trace", () => {
+  it("write_file идёт через guard: считается в бюджете и попадает в trace", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "write-guard-"));
     try {
       const state = createRunState();
       const fns = toolFunctions(event, dir, state, { maxToolCalls: 1, outputBytes: 10_000 }, "repair");
 
-      expect(JSON.parse(fns.write_file!({ path: "src/a.ts", content: "a\n" }))).toMatchObject({ ok: true });
-      expect(JSON.parse(fns.write_file!({ path: "src/b.ts", content: "b\n" }))).toEqual({
+      expect(JSON.parse(await fns.write_file!({ path: "src/a.ts", content: "a\n" }))).toMatchObject({ ok: true });
+      expect(JSON.parse(await fns.write_file!({ path: "src/b.ts", content: "b\n" }))).toEqual({
         ok: false,
         error: "TOOL_BUDGET",
       });

@@ -40,16 +40,9 @@ export function guard<A>(
     name: string,
     fn: (args: A) => ToolResult<unknown>,
 ): (args: A) => string {
-
-    const guardFn = (args: A): string => {
-        if (state.toolCalls >= limits.maxToolCalls) {
-            state.stop = "TOOL_BUDGET";
-            state.controller.abort();
-
-            return JSON.stringify({ ok:false, error:"TOOL_BUDGET" })
-        }
-
-        state.toolCalls++;
+    return (args: A): string => {
+        const denied = takeBudget(state, limits);
+        if (denied !== null) return denied;
 
         // try только вокруг fn: исключение превращаем в обычный результат-ошибку,
         // а дальше он идёт по тем же шагам (размер, trace), что и любой другой
@@ -59,24 +52,62 @@ export function guard<A>(
         } catch {
             result = { ok: false, error: "TOOL_ERROR" };
         }
-
-        let textResult = JSON.stringify(result);
-
-        if (Buffer.byteLength(textResult) > limits.outputBytes) {
-            result = { ok: false, error: "OUTPUT_LIMIT: request a narrower range", truncated: true };
-            textResult = JSON.stringify(result);
-        }
-
-        if (result.ok) {
-            (result.evidence || []).forEach(ev => {
-                state.evidence.set(ev.id, ev);
-            });
-        }
-
-        state.trace.push({ name, args, result });
-
-        return textResult;
+        return record(state, limits, name, args, result);
     };
+}
 
-    return guardFn;
+/**
+ * То же, что guard, для инструментов, которые ждут процесс (run_checks).
+ * Синхронный guard остаётся: toolErrorFormatter в SDK синхронный.
+ */
+export function guardAsync<A>(
+    state: RunState,
+    limits: Limits,
+    name: string,
+    fn: (args: A) => Promise<ToolResult<unknown>>,
+): (args: A) => Promise<string> {
+    return async (args: A): Promise<string> => {
+        // Бюджет списывается до await: два вызова одного хода, выполняемые параллельно,
+        // не должны оба увидеть «бюджет ещё есть»
+        const denied = takeBudget(state, limits);
+        if (denied !== null) return denied;
+
+        let result: ToolResult<unknown>;
+        try {
+            result = await fn(args);
+        } catch {
+            result = { ok: false, error: "TOOL_ERROR" };
+        }
+        return record(state, limits, name, args, result);
+    };
+}
+
+/** Списывает один вызов. Бюджет исчерпан — останавливает этап и возвращает отказ. */
+function takeBudget(state: RunState, limits: Limits): string | null {
+    if (state.toolCalls >= limits.maxToolCalls) {
+        state.stop = "TOOL_BUDGET";
+        state.controller.abort();
+        return JSON.stringify({ ok: false, error: "TOOL_BUDGET" });
+    }
+    state.toolCalls++;
+    return null;
+}
+
+/** Общий хвост вызова: лимит размера ответа, свидетельства, trace. */
+function record(state: RunState, limits: Limits, name: string, args: unknown, result: ToolResult<unknown>): string {
+    let textResult = JSON.stringify(result);
+
+    if (Buffer.byteLength(textResult) > limits.outputBytes) {
+        result = { ok: false, error: "OUTPUT_LIMIT: request a narrower range", truncated: true };
+        textResult = JSON.stringify(result);
+    }
+
+    if (result.ok) {
+        (result.evidence || []).forEach((ev) => {
+            state.evidence.set(ev.id, ev);
+        });
+    }
+
+    state.trace.push({ name, args, result });
+    return textResult;
 }

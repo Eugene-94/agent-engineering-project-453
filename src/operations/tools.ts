@@ -30,16 +30,17 @@ export async function runTools(input: ToolsInput, workDir: string = DEFAULT_WORK
   try {
     const state = createRunState();
     const limits = limitsFrom(input.config);
-    const fns: Record<string, ToolFn | undefined> = toolFunctions(input.event, ws.dir, state, limits, "repair");
+    const fns: Record<string, ToolFn | undefined> = toolFunctions(input.event, ws.dir, state, limits, "repair", {
+      baseSha: ws.baseSha,
+    });
 
-    const results = input.calls.map((call): ToolResult<unknown> => {
+    // Строго по очереди: write_file, затем run_checks должен проверять уже записанное
+    const results: ToolResult<unknown>[] = [];
+    for (const call of input.calls) {
       // hasOwn: имя вроде "constructor" не должно найти метод Object.prototype
       const fn = Object.hasOwn(fns, call.name) ? fns[call.name] : undefined;
-      if (!fn) {
-        return { ok: false, error: "TOOL_DENIED" };
-      }
-      return JSON.parse(fn(call.arguments ?? {})) as ToolResult<unknown>;
-    });
+      results.push(fn ? (JSON.parse(await fn(call.arguments ?? {})) as ToolResult<unknown>) : { ok: false, error: "TOOL_DENIED" });
+    }
 
     // До rmSync в finally: содержимое читается с диска копии
     return { results, changedFiles: await changedFiles(ws.dir, ws.baseSha), baseSha: ws.baseSha };

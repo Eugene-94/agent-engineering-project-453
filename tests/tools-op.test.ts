@@ -124,8 +124,14 @@ describe("runTools (/check tools)", () => {
   });
 
   it("неизвестные инструменты и имена из Object.prototype — TOOL_DENIED", async () => {
-    const result = await ok(input([{ name: "run_checks" }, { name: "constructor" }, { name: "toString" }]));
+    // verify_app появится на шаге 6
+    const result = await ok(input([{ name: "verify_app" }, { name: "constructor" }, { name: "toString" }]));
     expect(result.results).toEqual(Array(3).fill({ ok: false, error: "TOOL_DENIED" }));
+  });
+
+  it("run_checks без package.json — APPLICATION_SETUP_FAILED, а не провал проверок", async () => {
+    const result = await ok(input([{ name: "run_checks", arguments: {} }]));
+    expect(result.results[0]).toEqual({ ok: false, error: "APPLICATION_SETUP_FAILED" });
   });
 
   it("config.outputBytes применяется: большой ответ заменяется на OUTPUT_LIMIT", async () => {

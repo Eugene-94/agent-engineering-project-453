@@ -6,12 +6,22 @@ import { z } from "zod";
 import { readFile, type ReadFileArgs } from "../tools/file-reader.ts";
 import { listFiles } from "../tools/list-files.ts";
 import { writeFile, type WriteFileArgs } from "../tools/file-writer.ts";
-import { DEFAULT_LIMITS, guard } from "./run-state.ts";
+import { runChecks, type ChecksOptions } from "../app-checks.ts";
+import { DEFAULT_LIMITS, guard, guardAsync } from "./run-state.ts";
 
-export type ToolFn = (args: unknown) => string;
-export type ToolFunctions = { read_event: ToolFn; list_files: ToolFn; read_file: ToolFn; write_file?: ToolFn };
-/** Этап определяет набор инструментов: расследование только читает, исправление ещё и пишет */
+// Инструменты чтения и записи синхронные, run_checks ждёт процессы
+export type ToolFn = (args: unknown) => string | Promise<string>;
+export type ToolFunctions = {
+    read_event: ToolFn;
+    list_files: ToolFn;
+    read_file: ToolFn;
+    write_file?: ToolFn;
+    run_checks?: ToolFn;
+};
+/** Этап определяет набор инструментов: расследование только читает, исправление пишет и проверяет */
 export type ToolStage = "investigate" | "repair";
+/** Что нужно run_checks на этапе исправления: baseSha для форматирования изменённых файлов */
+export type RepairOptions = Pick<ChecksOptions, "baseSha" | "timeoutMs" | "store" | "env">;
 
 /**
  * Инструменты этапа, уже обёрнутые в guard.
@@ -24,6 +34,7 @@ export function toolFunctions(
     state: RunState,
     limits: Limits = DEFAULT_LIMITS,
     stage: ToolStage = "investigate",
+    repair: RepairOptions = {},
 ): ToolFunctions {
     const read: ToolFunctions = {
         read_event: guard(state, limits, "read_event", () => readEvent(event)),
@@ -36,6 +47,13 @@ export function toolFunctions(
         ...read,
         // Аргументы проверяет сам writeFile: из /check tools приходит что угодно
         write_file: guard(state, limits, "write_file", (args) => writeFile(dir, args as WriteFileArgs)),
+        // Сигнал этапа: TOOL_BUDGET или остановка этапа убивают тесты и поднятый ими сервер
+        run_checks: guardAsync(state, limits, "run_checks", async () => {
+            const r = await runChecks(dir, { ...repair, outputBytes: limits.outputBytes, signal: state.controller.signal });
+            // Пакеты не поставились — это не провал кода: модели нечего чинить
+            if (!r.ok) return { ok: false, error: r.stop };
+            return { ok: true, data: { passed: r.passed, output: r.output } };
+        }),
     };
 }
 
@@ -45,8 +63,9 @@ export function buildTools(
     state: RunState,
     limits: Limits = DEFAULT_LIMITS,
     stage: ToolStage = "investigate",
+    repair: RepairOptions = {},
 ) {
-    const fns = toolFunctions(event, dir, state, limits, stage);
+    const fns = toolFunctions(event, dir, state, limits, stage, repair);
     const tools = [
       tool({
         name: 'read_event',
@@ -91,6 +110,16 @@ export function buildTools(
             content: z.string().describe('Full new file content'),
           }),
           execute: fns.write_file,
+        }),
+      );
+    }
+    if (fns.run_checks) {
+      tools.push(
+        tool({
+          name: 'run_checks',
+          description: 'Run the application checks in the working copy: "make test" (Vitest, all tests including yours), then "make lint" (tsc, oxlint, oxfmt --check). Stops at the first failure. Changed files are formatted with oxfmt before the checks. Returns { passed, output } with the tail of the output. Can respond with the error APPLICATION_SETUP_FAILED (dependencies could not be installed, not a code problem).',
+          parameters: z.object({}),
+          execute: fns.run_checks,
         }),
       );
     }
