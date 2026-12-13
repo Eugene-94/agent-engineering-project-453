@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { configFrom, createRunState } from "../agent/run-state.ts";
 import { toolFunctions, type ToolFn } from "../agent/tools.ts";
 import type { Limits, Repository, SdkEvent, ToolResult } from "../types.ts";
-import { changedFiles, createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
+import { baseFiles, changedFiles, createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
 
 export type ToolCall = { id?: string; name: string; arguments?: unknown };
 export type ToolsInput = {
@@ -32,6 +32,7 @@ export async function runTools(input: ToolsInput, workDir: string = DEFAULT_WORK
     const limits = limitsFrom(input.config);
     const fns: Record<string, ToolFn | undefined> = toolFunctions(input.event, ws.dir, state, limits, "repair", {
       baseSha: ws.baseSha,
+      frozen: await baseFiles(ws.dir, ws.baseSha, "tests"),
     });
 
     // Строго по очереди: write_file, затем run_checks должен проверять уже записанное

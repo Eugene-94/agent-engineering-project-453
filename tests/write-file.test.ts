@@ -182,6 +182,41 @@ describe("writeFile", () => {
       expect(read("src/search.ts")).toBe("old\n");
     });
   });
+
+  describe("frozen: существующие тесты", () => {
+    const frozen = new Set(["tests/application.test.ts"]);
+    beforeEach(() => {
+      mkdirSync(path.join(app, "tests"));
+      writeFileSync(path.join(app, "tests", "application.test.ts"), "old test\n");
+    });
+
+    it("существующий тест — PATH_DENIED, файл не изменился", () => {
+      expect(writeFile(app, { path: "tests/application.test.ts", content: "x" }, frozen)).toEqual({
+        ok: false,
+        error: "PATH_DENIED",
+      });
+      expect(read("tests/application.test.ts")).toBe("old test\n");
+    });
+
+    it("ссылка на существующий тест — PATH_DENIED", () => {
+      symlinkSync("application.test.ts", path.join(app, "tests", "link.test.ts"));
+      expect(writeFile(app, { path: "tests/link.test.ts", content: "x" }, frozen)).toEqual({
+        ok: false,
+        error: "PATH_DENIED",
+      });
+      expect(read("tests/application.test.ts")).toBe("old test\n");
+    });
+
+    it("новый тест рядом можно писать и переписывать", () => {
+      expect(writeFile(app, { path: "tests/new.test.ts", content: "1" }, frozen).ok).toBe(true);
+      expect(writeFile(app, { path: "tests/new.test.ts", content: "2" }, frozen).ok).toBe(true);
+      expect(read("tests/new.test.ts")).toBe("2");
+    });
+
+    it("без frozen (по умолчанию) тест писать можно: правило задаёт этап, а не путь", () => {
+      expect(writeFile(app, { path: "tests/application.test.ts", content: "x" }).ok).toBe(true);
+    });
+  });
 });
 
 describe("changedFiles", () => {

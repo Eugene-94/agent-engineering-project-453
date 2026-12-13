@@ -20,8 +20,13 @@ export type ToolFunctions = {
 };
 /** Этап определяет набор инструментов: расследование только читает, исправление пишет и проверяет */
 export type ToolStage = "investigate" | "repair";
-/** Что нужно run_checks на этапе исправления: baseSha для форматирования изменённых файлов */
-export type RepairOptions = Pick<ChecksOptions, "baseSha" | "timeoutMs" | "store" | "env">;
+/**
+ * Что нужно инструментам исправления: run_checks — baseSha для форматирования изменённых файлов,
+ * write_file — frozen, существующие тесты (их менять нельзя, новые тесты создаются рядом)
+ */
+export type RepairOptions = Pick<ChecksOptions, "baseSha" | "timeoutMs" | "store" | "env"> & {
+    frozen?: ReadonlySet<string>;
+};
 
 /**
  * Инструменты этапа, уже обёрнутые в guard.
@@ -46,7 +51,7 @@ export function toolFunctions(
     return {
         ...read,
         // Аргументы проверяет сам writeFile: из /check tools приходит что угодно
-        write_file: guard(state, limits, "write_file", (args) => writeFile(dir, args as WriteFileArgs)),
+        write_file: guard(state, limits, "write_file", (args) => writeFile(dir, args as WriteFileArgs, repair.frozen)),
         // Сигнал этапа: TOOL_BUDGET или остановка этапа убивают тесты и поднятый ими сервер
         run_checks: guardAsync(state, limits, "run_checks", async () => {
             const r = await runChecks(dir, { ...repair, outputBytes: limits.outputBytes, signal: state.controller.signal });
@@ -103,7 +108,7 @@ export function buildTools(
       tools.push(
         tool({
           name: 'write_file',
-          description: 'Write the full content of a file (the file is replaced entirely, there are no patches). Allowed only inside the "src", "public", "tests" directories, except the protected "src/telemetry.ts". Missing directories are created. Content must be up to 128,000 bytes of UTF-8. Can respond with the errors PATH_DENIED, FILE_LIMIT, INVALID_ARGS.',
+          description: 'Write the full content of a file (the file is replaced entirely, there are no patches). Allowed only inside the "src", "public", "tests" directories, except the protected "src/telemetry.ts" and the existing files in "tests" (create new test files instead). Missing directories are created. Content must be up to 128,000 bytes of UTF-8. Can respond with the errors PATH_DENIED, FILE_LIMIT, INVALID_ARGS.',
           // Оба поля обязательны, поэтому строгая zod-схема подходит (в отличие от read_file)
           parameters: z.object({
             path: z.string().describe('Path relative to app root, e.g. tests/search-url.test.ts'),

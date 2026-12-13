@@ -123,6 +123,27 @@ describe("runTools (/check tools)", () => {
     expect(result.changedFiles).toEqual({});
   });
 
+  it("существующий тест не переписать (PATH_DENIED), новый рядом — можно", async () => {
+    const existing = "export const old = 1;\n";
+    const files = { "src/search.ts": "export const search = () => [];\n", "tests/application.test.ts": existing };
+    const result = await ok(
+      input(
+        [
+          { name: "write_file", arguments: { path: "tests/application.test.ts", content: "gone\n" } },
+          { name: "write_file", arguments: { path: "tests/new.test.ts", content: "v1\n" } },
+          { name: "write_file", arguments: { path: "tests/new.test.ts", content: "v2\n" } },
+          { name: "read_file", arguments: { path: "tests/application.test.ts" } },
+        ],
+        { repository: { files } },
+      ),
+    );
+    expect(result.results[0]).toEqual({ ok: false, error: "PATH_DENIED" });
+    expect(result.results[1]).toEqual({ ok: true, data: { written: "tests/new.test.ts" } });
+    expect(result.results[2]).toEqual({ ok: true, data: { written: "tests/new.test.ts" } });
+    expect(result.results[3]).toMatchObject({ ok: true, data: { lines: ["export const old = 1;", ""] } });
+    expect(result.changedFiles).toEqual({ "tests/new.test.ts": "v2\n" });
+  });
+
   it("неизвестные инструменты и имена из Object.prototype — TOOL_DENIED", async () => {
     // verify_app появится на шаге 6
     const result = await ok(input([{ name: "verify_app" }, { name: "constructor" }, { name: "toString" }]));

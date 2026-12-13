@@ -133,6 +133,15 @@ export async function changedFiles(dir: string, baseSha: string): Promise<Record
   return result;
 }
 
+/**
+ * Файлы каталога в коммите baseSha (не на диске): так существующий тест отличается от нового,
+ * даже если модель уже переписала или создала файл с тем же именем.
+ */
+export async function baseFiles(dir: string, baseSha: string, prefix: string): Promise<Set<string>> {
+  const { stdout } = await git(dir, ["ls-tree", "-r", "--name-only", "-z", baseSha, "--", prefix]);
+  return new Set(splitZ(stdout));
+}
+
 function splitZ(out: string): string[] {
   return out.split("\0").filter((p) => p !== "");
 }

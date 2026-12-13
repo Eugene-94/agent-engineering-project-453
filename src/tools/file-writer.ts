@@ -8,8 +8,14 @@ export type WriteFileArgs = { path: string; content: string };
 /**
  * write_file: полное содержимое файла в src, public или tests.
  * Все проверки идут до первой записи на диск: при отказе диск не меняется.
+ * frozen — файлы, которые нельзя переписать в этой копии (существующие тесты из baseSha).
+ * Правило зависит от копии, поэтому его нет в paths.ts, где только строка пути.
  */
-export function writeFile(root: string, args: WriteFileArgs): ToolResult<{ written: string }> {
+export function writeFile(
+  root: string,
+  args: WriteFileArgs,
+  frozen: ReadonlySet<string> = new Set(),
+): ToolResult<{ written: string }> {
   // 1. Аргументы. От /check tools приходит что угодно, не только то, что пропустила бы схема модели
   if (!args || typeof args !== "object" || typeof args.path !== "string" || typeof args.content !== "string") {
     return { ok: false, error: "INVALID_ARGS" };
@@ -27,7 +33,7 @@ export function writeFile(root: string, args: WriteFileArgs): ToolResult<{ writt
 
   // 4. Куда запись попадёт на самом деле. writeFileSync идёт по символическим ссылкам,
   //    поэтому то же правило применяем к реальному пути цели
-  const realTarget = realWriteTarget(root, args.path);
+  const realTarget = realWriteTarget(root, args.path, frozen);
   if (realTarget === null) {
     return { ok: false, error: "PATH_DENIED" };
   }
@@ -43,7 +49,7 @@ export function writeFile(root: string, args: WriteFileArgs): ToolResult<{ writt
  * Файла (и даже его каталогов) может ещё не быть, поэтому разрешаем ссылки
  * у ближайшего существующего предка и приклеиваем к нему несуществующий хвост.
  */
-function realWriteTarget(root: string, rel: string): string | null {
+function realWriteTarget(root: string, rel: string, frozen: ReadonlySet<string>): string | null {
   const realRoot = realpathSync(root);
   const target = path.resolve(realRoot, rel);
 
@@ -63,7 +69,9 @@ function realWriteTarget(root: string, rel: string): string | null {
 
   const realTarget = path.join(realExisting, path.relative(existing, target));
   const realRel = path.relative(realRoot, realTarget).split(path.sep).join("/");
-  return isAllowedWritePath(realRel) ? realTarget : null;
+  // frozen проверяется только здесь, по реальному пути: так ловится и прямая запись
+  // в существующий тест, и ссылка tests/x.test.ts → application.test.ts
+  return isAllowedWritePath(realRel) && !frozen.has(realRel) ? realTarget : null;
 }
 
 // lstat без исключений. throwIfNoEntry спасает только от ENOENT: если на пути «каталог»
