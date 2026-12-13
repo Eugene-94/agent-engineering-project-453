@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isAllowedWritePath } from "./tools/file-writer.ts";
 import type { Repository, SdkEvent } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -105,6 +106,35 @@ async function fromFiles(
   }
 
   return { ok: true, dir, baseSha: await headSha(dir) };
+}
+
+/**
+ * Изменения рабочей копии относительно baseSha: путь → полное содержимое с диска.
+ * Только src, public, tests (без src/telemetry.ts). Без изменений — пустой объект.
+ * Содержимое читается с диска, а не из аргументов write_file: после форматирования
+ * или повторной записи на диске актуальная версия.
+ */
+export async function changedFiles(dir: string, baseSha: string): Promise<Record<string, string>> {
+  // -z: пути разделены нулевым байтом и не экранируются. Без него путь с пробелом
+  // или кириллицей Git отдаёт в кавычках и с \-последовательностями
+  // Отслеживаемые файлы, чьё содержимое отличается от baseSha (рабочее дерево против коммита)
+  const tracked = await git(dir, ["diff", "--name-only", "--no-renames", "-z", baseSha, "--"]);
+  // Новые файлы: git diff их не видит, а новый тест модели — как раз такой
+  const untracked = await git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]);
+
+  const paths = [...new Set([...splitZ(tracked.stdout), ...splitZ(untracked.stdout)])]
+    .filter((p) => isAllowedWritePath(p) && existsSync(path.join(dir, p)))
+    .sort();
+
+  const result: Record<string, string> = {};
+  for (const p of paths) {
+    result[p] = readFileSync(path.join(dir, p), "utf8");
+  }
+  return result;
+}
+
+function splitZ(out: string): string[] {
+  return out.split("\0").filter((p) => p !== "");
 }
 
 // Контракт: в files нельзя .git, node_modules, .env, абсолютные пути и ".."

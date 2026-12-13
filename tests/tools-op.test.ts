@@ -47,7 +47,8 @@ describe("runTools (/check tools)", () => {
         },
       ],
     });
-    expect(result.results[1]).toEqual({ ok: false, error: "TOOL_DENIED" });
+    // /check tools работает с правами исправления: write_file есть, путь в .github запрещён
+    expect(result.results[1]).toEqual({ ok: false, error: "PATH_DENIED" });
     expect(result.changedFiles).toEqual({});
     expect(result.baseSha).toMatch(/^[0-9a-f]{40}$/);
   });
@@ -75,6 +76,51 @@ describe("runTools (/check tools)", () => {
       "LINE_LIMIT",
       "INVALID_RANGE",
     ]);
+  });
+
+  it("write_file меняет файл: read_file видит новое содержимое, свидетельство другое", async () => {
+    const before = await ok(input([{ name: "read_file", arguments: { path: "src/search.ts" } }]));
+    const result = await ok(
+      input([
+        { name: "write_file", arguments: { path: "src/search.ts", content: "export const search = () => [1];\n" } },
+        { name: "read_file", arguments: { path: "src/search.ts" } },
+      ]),
+    );
+
+    expect(result.results[0]).toEqual({ ok: true, data: { written: "src/search.ts" } });
+    expect(result.results[1]).toMatchObject({ ok: true, data: { lines: ["export const search = () => [1];", ""] } });
+    const id = (r: (typeof result.results)[number]) => (r.ok ? r.evidence?.[0]?.id : undefined);
+    expect(id(result.results[1]!)).not.toBe(id(before.results[0]!));
+  });
+
+  it("changedFiles: изменённые и новые файлы с содержимым с диска", async () => {
+    const result = await ok(
+      input([
+        { name: "write_file", arguments: { path: "public/api.js", content: "fixed\n" } },
+        { name: "write_file", arguments: { path: "tests/regression/search.test.ts", content: "test\n" } },
+        { name: "write_file", arguments: { path: "src/search.ts", content: "export const search = () => [];\n" } },
+        { name: "write_file", arguments: { path: "src/telemetry.ts", content: "off" } },
+      ]),
+    );
+
+    expect(result.results.map((r) => (r.ok ? "ok" : r.error))).toEqual(["ok", "ok", "ok", "PATH_DENIED"]);
+    // src/search.ts записан тем же содержимым — это не изменение
+    expect(result.changedFiles).toEqual({
+      "public/api.js": "fixed\n",
+      "tests/regression/search.test.ts": "test\n",
+    });
+  });
+
+  it("write_file с плохими аргументами — INVALID_ARGS, операция не падает", async () => {
+    const result = await ok(
+      input([
+        { name: "write_file", arguments: { path: "src/a.ts", content: 42 } },
+        { name: "write_file", arguments: { path: null, content: "x" } },
+        { name: "write_file" },
+      ]),
+    );
+    expect(result.results).toEqual(Array(3).fill({ ok: false, error: "INVALID_ARGS" }));
+    expect(result.changedFiles).toEqual({});
   });
 
   it("неизвестные инструменты и имена из Object.prototype — TOOL_DENIED", async () => {

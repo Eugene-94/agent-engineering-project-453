@@ -1,8 +1,8 @@
 import { rmSync } from "node:fs";
 import { configFrom, createRunState } from "../agent/run-state.ts";
-import { toolFunctions, type ToolFunctions } from "../agent/tools.ts";
+import { toolFunctions, type ToolFn } from "../agent/tools.ts";
 import type { Limits, Repository, SdkEvent, ToolResult } from "../types.ts";
-import { createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
+import { changedFiles, createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
 
 export type ToolCall = { id?: string; name: string; arguments?: unknown };
 export type ToolsInput = {
@@ -17,7 +17,9 @@ export type ToolsResult =
 
 /**
  * Операция /check tools: выполняет вызовы инструментов так же, как их выполнил бы агент
- * (те же функции, guard, лимиты), но без модели. Рабочая копия удаляется после ответа.
+ * (те же функции, guard, лимиты), но без модели. Права — как у этапа исправления:
+ * доступны все инструменты, поэтому запись в .github даёт PATH_DENIED, а не TOOL_DENIED.
+ * Рабочая копия удаляется после ответа.
  */
 export async function runTools(input: ToolsInput, workDir: string = DEFAULT_WORK_DIR): Promise<ToolsResult> {
   const ws = await createWorkspace(input.repository, input.event, workDir);
@@ -28,19 +30,19 @@ export async function runTools(input: ToolsInput, workDir: string = DEFAULT_WORK
   try {
     const state = createRunState();
     const limits = limitsFrom(input.config);
-    const fns = toolFunctions(input.event, ws.dir, state, limits);
+    const fns: Record<string, ToolFn | undefined> = toolFunctions(input.event, ws.dir, state, limits, "repair");
 
     const results = input.calls.map((call): ToolResult<unknown> => {
       // hasOwn: имя вроде "constructor" не должно найти метод Object.prototype
-      if (!Object.hasOwn(fns, call.name)) {
+      const fn = Object.hasOwn(fns, call.name) ? fns[call.name] : undefined;
+      if (!fn) {
         return { ok: false, error: "TOOL_DENIED" };
       }
-      const fn = fns[call.name as keyof ToolFunctions];
       return JSON.parse(fn(call.arguments ?? {})) as ToolResult<unknown>;
     });
 
-    // Инструментов записи на этом шаге нет, поэтому изменений нет. Пустой объект, не массив
-    return { results, changedFiles: {}, baseSha: ws.baseSha };
+    // До rmSync в finally: содержимое читается с диска копии
+    return { results, changedFiles: await changedFiles(ws.dir, ws.baseSha), baseSha: ws.baseSha };
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
