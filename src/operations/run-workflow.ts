@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { investigate } from "../agent/investigate.ts";
+import { repair } from "../agent/repair.ts";
+import { checkRegression, type Regression } from "../app/regression.ts";
+import { installDependencies } from "../app/setup.ts";
 import { modelFactory } from "../agent/model.ts";
 import { configFrom } from "../agent/run-state.ts";
 import { isAllowedTarget, type GithubTarget } from "../github.ts";
 import { buildIncidentKey } from "../incident.ts";
 import type { PassState, Repository, StageResult } from "../types.ts";
-import { createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
+import { changedFiles, createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
 import type { InvestigateInput } from "./investigate.ts";
 import { publishIssue } from "./publish-issue.ts";
 
@@ -29,7 +32,11 @@ export type Run = {
   stop: string;
   incidentKey?: string;
   baseSha?: string;
+  detail?: string; // причина APPLICATION_SETUP_FAILED (хвост вывода pnpm)
   investigation?: StageResult;
+  repair?: StageResult;
+  changedFiles?: Record<string, string>;
+  regression?: Regression;
   publication?: Publication;
   durationMs: number;
   configHash: string;
@@ -42,7 +49,7 @@ export type Run = {
  * повторный запуск не откатывает стадию назад (неудачное повторное расследование
  * не отменяет уже открытый issue). Следующие этапы добавят сюда свои вехи (PR, CI).
  */
-export const STAGES = ["started", "investigated", "issue_opened"] as const;
+export const STAGES = ["started", "investigated", "issue_opened", "regression_reproduced"] as const;
 export type Stage = (typeof STAGES)[number];
 
 /** Ссылка на issue и куда он опубликован (OWNER/NAME): чужую ссылку не переносим. */
@@ -61,16 +68,22 @@ export type WorkflowState = {
   publication?: StatePublication;
 };
 
+// Какие файлы Vitest считает тестами (его include по умолчанию)
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+
 /**
- * Workflow для phase=investigate: копия приложения → расследование → issue → состояние.
+ * Workflow.
+ * phase=investigate: копия приложения → расследование → issue → состояние.
+ * phase=repair: копия → зависимости → расследование → issue → исправление → новый тест
+ * на исходной версии. Проверки кандидата и PR — следующие шаги проекта.
  * Отказы по ходу прохода (цель GitHub, ревизия, бюджеты) — это stop в обычном результате,
  * а { error } — только для входа, который нельзя выполнить вообще.
  */
 export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WORK_DIR): Promise<Run | { error: string }> {
   const start = Date.now();
   const phase = input.phase ?? "repair";
-  if (phase !== "investigate") {
-    // repair и ci — следующий шаг проекта
+  if (phase !== "investigate" && phase !== "repair") {
+    // ci — шаг публикации PR
     return { error: "PHASE_NOT_SUPPORTED" };
   }
 
@@ -129,12 +142,40 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
     return { error: ws.error };
   }
 
+  // Состояние после прохода. При dryRun состояние публикации не создаётся и не заменяется
+  const save = (stop: string, reached: Stage, report: StageResult["report"], publication?: Publication) => {
+    if (!input.statePath || input.dryRun) return;
+    const kept =
+      publication && input.github ? { ...publication, repository: input.github.repository } : previous?.publication;
+    const decision = report ? (report.decision ?? "repair") : previous?.decision;
+    writeState(input.statePath, {
+      ...identity,
+      stage: laterStage(previous?.stage, reached),
+      lastStop: stop,
+      ...(decision ? { decision } : {}),
+      baseSha: ws.baseSha,
+      updatedAt: new Date().toISOString(),
+      ...(kept ? { publication: kept } : {}),
+    });
+  };
+
   try {
+    // Зависимости — до модели: без них новый тест не запустить, и тратить на расследование
+    // обращения к модели незачем. Расследованию они не нужны, поэтому только для repair
+    if (phase === "repair") {
+      const setup = await installDependencies(ws.dir);
+      if (!setup.ok) {
+        save(setup.stop, "started", null);
+        return finish({ stop: setup.stop, incidentKey, baseSha: ws.baseSha, detail: setup.detail });
+      }
+    }
+
     const investigation = await investigate({ event: input.event, dir: ws.dir, incidentKey, model, pass, config });
     const common = { incidentKey, baseSha: ws.baseSha, investigation, toolsHash: investigation.toolsHash };
 
     let stop: string;
     let publication: Publication | undefined;
+    let published = false; // issue создан, либо публиковать было не нужно (dryRun, нет github)
 
     // needs_context — явный исход: агент не понял причину, и дальше (к исправлению) проход не идёт.
     // Issue всё равно публикуется: вопросы из отчёта — то, на что должен ответить человек.
@@ -146,42 +187,72 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
       stop = investigation.stop; // отчёт не принят: TURN_BUDGET, TOOL_BUDGET, EMPTY_MODEL_REPLY…
     } else if (input.dryRun) {
       stop = outcome("DRY_RUN");
+      published = true;
     } else if (!input.github) {
       stop = outcome("INVESTIGATED");
+      published = true;
     } else {
-      const published = await publishIssue({
+      const result = await publishIssue({
         report: investigation.report,
         evidence: investigation.evidence,
         incidentKey,
         github: input.github,
       });
-      if ("error" in published) {
-        stop = published.error;
+      if ("error" in result) {
+        stop = result.error;
       } else {
         stop = outcome("ISSUE_OPENED");
-        publication = published;
+        publication = result;
+        published = true;
       }
     }
 
-    // При dryRun состояние публикации не создаётся и не заменяется
-    if (input.statePath && !input.dryRun) {
-      const report = investigation.report;
-      const reached: Stage = publication ? "issue_opened" : report ? "investigated" : "started";
-      const kept =
-        publication && input.github ? { ...publication, repository: input.github.repository } : previous?.publication;
-      const decision = report ? (report.decision ?? "repair") : previous?.decision;
-      writeState(input.statePath, {
-        ...identity,
-        stage: laterStage(previous?.stage, reached),
-        lastStop: stop,
-        ...(decision ? { decision } : {}),
-        baseSha: ws.baseSha,
-        updatedAt: new Date().toISOString(),
-        ...(kept ? { publication: kept } : {}),
-      });
+    const investigated: Stage = publication ? "issue_opened" : investigation.report ? "investigated" : "started";
+    const withPublication = publication ? { publication } : {};
+
+    // Дальше только repair с принятым отчётом decision=repair и без сбоя публикации
+    if (phase !== "repair" || investigation.report === null || needsContext || !published) {
+      save(stop, investigated, investigation.report, publication);
+      return finish({ stop, ...common, ...withPublication });
     }
 
-    return finish({ stop, ...common, ...(publication ? { publication } : {}) });
+    // --- исправление ---
+    const repaired = await repair({
+      event: input.event,
+      dir: ws.dir,
+      incidentKey,
+      model,
+      pass,
+      config,
+      baseSha: ws.baseSha,
+      investigation: { report: investigation.report, evidence: investigation.evidence },
+    });
+    const changed = await changedFiles(ws.dir, ws.baseSha);
+    // Набор исправления включает все инструменты расследования с теми же описаниями,
+    // поэтому его хеш описывает всё, что модель видела за проход
+    const repairFields = { ...common, toolsHash: repaired.toolsHash, repair: repaired, changedFiles: changed };
+
+    // Новые тесты: изменённые файлы tests/ с именем теста. Существующие тесты сюда не попадут:
+    // write_file их не пишет (frozen), поэтому каждый изменённый тест — новый
+    const newTests = Object.keys(changed).filter((p) => p.startsWith("tests/") && TEST_FILE.test(p));
+
+    let repairStop: string;
+    let regression: Regression | undefined;
+    if (repaired.report === null) {
+      repairStop = repaired.stop; // бюджет, время, пустой ответ: кандидат не предложен
+    } else if (Object.keys(changed).length === 0) {
+      repairStop = "NO_CHANGE";
+    } else if (newTests.length === 0) {
+      repairStop = "REGRESSION_TEST_REQUIRED";
+    } else {
+      regression = await checkRegression(ws.dir, ws.baseSha, newTests, { outputBytes: config.outputBytes });
+      // Итоговые исходы (VERIFIED_LOCAL, PR_OPENED) требуют проверок кандидата — следующие шаги.
+      // До них успех этого шага — подтверждённый на исходной версии дефект
+      repairStop = regression.failedOnBase ? "REGRESSION_REPRODUCED" : "REGRESSION_NOT_REPRODUCED";
+    }
+
+    save(repairStop, regression?.failedOnBase ? "regression_reproduced" : investigated, investigation.report, publication);
+    return finish({ stop: repairStop, ...repairFields, ...(regression ? { regression } : {}), ...withPublication });
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { isAllowedWritePath, isSafeFilePath } from "./paths.ts";
+import { isAllowedWritePath, isSafeFilePath, WRITE_DIRS } from "./paths.ts";
 import type { Repository, SdkEvent } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -118,9 +118,11 @@ export async function changedFiles(dir: string, baseSha: string): Promise<Record
   // -z: пути разделены нулевым байтом и не экранируются. Без него путь с пробелом
   // или кириллицей Git отдаёт в кавычках и с \-последовательностями
   // Отслеживаемые файлы, чьё содержимое отличается от baseSha (рабочее дерево против коммита)
-  const tracked = await git(dir, ["diff", "--name-only", "--no-renames", "-z", baseSha, "--"]);
+  // Pathspec только каталоги записи: без .gitignore в копии (режим files) иначе git перечислял бы
+  // весь node_modules после установки зависимостей
+  const tracked = await git(dir, ["diff", "--name-only", "--no-renames", "-z", baseSha, "--", ...WRITE_DIRS]);
   // Новые файлы: git diff их не видит, а новый тест модели — как раз такой
-  const untracked = await git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const untracked = await git(dir, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...WRITE_DIRS]);
 
   const paths = [...new Set([...splitZ(tracked.stdout), ...splitZ(untracked.stdout)])]
     .filter((p) => isAllowedWritePath(p) && existsSync(path.join(dir, p)))
@@ -140,6 +142,18 @@ export async function changedFiles(dir: string, baseSha: string): Promise<Record
 export async function baseFiles(dir: string, baseSha: string, prefix: string): Promise<Set<string>> {
   const { stdout } = await git(dir, ["ls-tree", "-r", "--name-only", "-z", baseSha, "--", prefix]);
   return new Set(splitZ(stdout));
+}
+
+/**
+ * Возвращает каталоги dirs к содержимому baseSha: изменённые файлы — из коммита,
+ * новые неотслеживаемые — удаляются. Каталог, которого в коммите нет, только чистится
+ * (git checkout на нём упал бы: «pathspec did not match»).
+ * Игнорируемые файлы (.gitignore) git clean без -x не трогает.
+ */
+export async function resetToBase(dir: string, baseSha: string, dirs: string[]): Promise<void> {
+  const inBase = splitZ((await git(dir, ["ls-tree", "--name-only", "-z", baseSha, "--", ...dirs])).stdout);
+  if (inBase.length > 0) await git(dir, ["checkout", baseSha, "--", ...inBase]);
+  await git(dir, ["clean", "-fdq", "--", ...dirs]);
 }
 
 function splitZ(out: string): string[] {

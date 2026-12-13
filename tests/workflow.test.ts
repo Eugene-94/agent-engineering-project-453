@@ -177,12 +177,10 @@ describe("runWorkflow, phase=investigate", () => {
     expect((await run(runInput([READ_EVENT], { event }))).stop).toBe("NO_IN_APP_FRAME");
   });
 
-  it("phase не investigate → error (repair и ci — следующий шаг)", async () => {
-    expect(await runWorkflow(runInput([READ_EVENT], { phase: "repair" }), workDir)).toEqual({
+  it("phase=ci → error (шаг публикации PR); repair — в workflow-repair.test.ts", async () => {
+    expect(await runWorkflow(runInput([READ_EVENT], { phase: "ci" }), workDir)).toEqual({
       error: "PHASE_NOT_SUPPORTED",
     });
-    const { phase: _, ...withoutPhase } = runInput([READ_EVENT]);
-    expect(await runWorkflow(withoutPhase, workDir)).toEqual({ error: "PHASE_NOT_SUPPORTED" });
   });
 
   it("одинаковый вход → одинаковые хеши, другой конфиг → другой configHash", async () => {

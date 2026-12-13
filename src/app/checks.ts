@@ -10,7 +10,7 @@ const PASSED_TAIL_BYTES = 1_000;
 
 // Цвета Vitest и oxlint: escape-последовательности раздувают вывод (в JSON \u001b — 6 байт)
 // и мешают модели его читать. CI=true: никаких интерактивных режимов
-const CHECK_ENV = { NO_COLOR: "1", FORCE_COLOR: "0", CI: "true" };
+export const CHECK_ENV = { NO_COLOR: "1", FORCE_COLOR: "0", CI: "true" };
 
 export type ChecksResult =
   | { ok: true; passed: boolean; output: string }

@@ -40,7 +40,7 @@ export function isAllowedReadPath(p: string): boolean {
 
 // Каталоги записи — подмножество каталогов чтения. Файлы в корне (README.md, Makefile,
 // package.json, tsconfig.json) читать можно, писать нельзя
-const WRITE_DIRS = ["src", "public", "tests"];
+export const WRITE_DIRS = ["src", "public", "tests"];
 // Телеметрия приложения: исправление не должно глушить ошибки, по которым его проверяют
 export const PROTECTED_FILES = ["src/telemetry.ts"];
 
