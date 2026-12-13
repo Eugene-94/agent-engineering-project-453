@@ -1,17 +1,10 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { isAllowedReadPath, MAX_FILE_BYTES } from "../paths.ts";
 import type { FileSlice, ToolResult } from "../types.ts";
 
 export const MAX_LINES = 80;
-export const MAX_FILE_BYTES = 128_000;
-
-// Что модели разрешено читать (контракт: src, public, tests + 4 файла в корне)
-const ALLOWED_DIRS = ["src", "public", "tests"];
-const ALLOWED_ROOT_FILES = ["README.md", "Makefile", "package.json", "tsconfig.json"];
-
-// Сегменты пути, которые запрещены даже внутри разрешённых каталогов
-export const DENIED_SEGMENTS = ["..", ".git", "node_modules"];
 
 export type ReadFileArgs = { path: string; from?: number | null; to?: number | null };
 
@@ -29,7 +22,7 @@ export function readFile(root: string, args: ReadFileArgs): ToolResult<FileSlice
   }
 
   // 2. Путь, который прислала модель: проверяем как есть, до склейки
-  if (!isAllowedPath(args.path)) {
+  if (!isAllowedReadPath(args.path)) {
     return { ok: false, error: "PATH_DENIED" };
   }
 
@@ -40,7 +33,7 @@ export function readFile(root: string, args: ReadFileArgs): ToolResult<FileSlice
   try {
     const realRoot = realpathSync(root);
     realFile = realpathSync(path.resolve(realRoot, args.path));
-    if (!isAllowedPath(path.relative(realRoot, realFile).split(path.sep).join("/"))) {
+    if (!isAllowedReadPath(path.relative(realRoot, realFile).split(path.sep).join("/"))) {
       return { ok: false, error: "PATH_DENIED" };
     }
   } catch {
@@ -66,27 +59,6 @@ export function readFile(root: string, args: ReadFileArgs): ToolResult<FileSlice
     // В id — запрошенный диапазон, а не число реально прочитанных строк
     evidence: [{ id: sourceId(args.path, from, to, lines), kind: "source", value: slice }],
   };
-}
-
-export function isAllowedPath(p: string): boolean {
-  if (typeof p !== "string" || p === "" || p.includes("\\") || path.isAbsolute(p)) {
-    return false;
-  }
-
-  const segments = p.split("/");
-  const denied = segments.some(
-    (s) => DENIED_SEGMENTS.includes(s) || s === ".env" || s.startsWith(".env."),
-  );
-  if (denied) {
-    return false;
-  }
-
-  if (segments.length === 1) {
-    return ALLOWED_ROOT_FILES.includes(p);
-  }
-
-  const [dir, ...rest] = segments;
-  return ALLOWED_DIRS.includes(dir ?? "") && rest.every((s) => s !== "" && s !== ".");
 }
 
 // Детерминированный id: зависит только от пути, диапазона и содержимого строк

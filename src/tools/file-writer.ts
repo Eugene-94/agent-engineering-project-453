@@ -1,27 +1,9 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ToolResult } from "../types.ts";
-import { isAllowedPath, MAX_FILE_BYTES } from "./file-reader.ts";
-
-// Каталоги записи — подмножество каталогов чтения. Файлы в корне (README.md, Makefile,
-// package.json, tsconfig.json) читать можно, писать нельзя
-const WRITE_DIRS = ["src", "public", "tests"];
-// Телеметрия приложения: исправление не должно глушить ошибки, по которым его проверяют
-export const PROTECTED_FILES = ["src/telemetry.ts"];
+import { isAllowedWritePath, MAX_FILE_BYTES } from "../paths.ts";
 
 export type WriteFileArgs = { path: string; content: string };
-
-/**
- * Правило записи строже правила чтения: всё, что можно записать, можно и прочитать.
- * isAllowedPath уже отсекает секреты, Git, node_modules, "..", ".", пустые сегменты,
- * абсолютные пути и "\", поэтому "./src/telemetry.ts" и "src//telemetry.ts" сюда не доходят
- * и сравнение с PROTECTED_FILES другим написанием пути не обойти.
- */
-export function isAllowedWritePath(p: string): boolean {
-  if (!isAllowedPath(p)) return false;
-  const segments = p.split("/");
-  return segments.length >= 2 && WRITE_DIRS.includes(segments[0] ?? "") && !PROTECTED_FILES.includes(p);
-}
 
 /**
  * write_file: полное содержимое файла в src, public или tests.

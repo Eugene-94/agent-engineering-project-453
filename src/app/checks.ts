@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { installDependencies } from "./app-setup.ts";
+import { installDependencies } from "./setup.ts";
 import { runCommand, type CommandResult } from "./run-command.ts";
-import { changedFiles } from "./workspace.ts";
+import { changedFiles } from "../workspace.ts";
 
 export const CHECK_TIMEOUT_MS = 120_000;
 // Сколько вывода прошедшей команды оставлять: ей хватит итоговой строки Vitest

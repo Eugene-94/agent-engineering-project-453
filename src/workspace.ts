@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { isAllowedWritePath } from "./tools/file-writer.ts";
+import { isAllowedWritePath, isSafeFilePath } from "./paths.ts";
 import type { Repository, SdkEvent } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -135,23 +135,6 @@ export async function changedFiles(dir: string, baseSha: string): Promise<Record
 
 function splitZ(out: string): string[] {
   return out.split("\0").filter((p) => p !== "");
-}
-
-// Контракт: в files нельзя .git, node_modules, .env, абсолютные пути и ".."
-export function isSafeFilePath(p: string): boolean {
-  if (p === "" || p.includes("\\") || p.includes("\0") || path.isAbsolute(p)) {
-    return false;
-  }
-  return p.split("/").every(
-    (s) =>
-      s !== "" &&
-      s !== "." &&
-      s !== ".." &&
-      s !== ".git" &&
-      s !== "node_modules" &&
-      s !== ".env" &&
-      !s.startsWith(".env."),
-  );
 }
 
 // Локальный относительный путь ("../incident-lab") считаем от текущего каталога процесса,

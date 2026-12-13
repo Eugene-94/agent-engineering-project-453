@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installDependencies, pnpmStore } from "../src/app-setup.ts";
-import { runCommand } from "../src/run-command.ts";
+import { installDependencies, pnpmStore } from "../src/app/setup.ts";
+import { runCommand } from "../src/app/run-command.ts";
 
 // Игрушечное приложение: одна зависимость из локального каталога, поэтому установка не ходит в сеть
 const TOY_PACKAGE = { name: "toy", version: "1.0.0", private: true, dependencies: { dep: "file:./dep" } };

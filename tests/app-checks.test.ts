@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runChecks, tailBytes, type ChecksOptions } from "../src/app-checks.ts";
-import { pnpmStore } from "../src/app-setup.ts";
+import { runChecks, tailBytes, type ChecksOptions } from "../src/app/checks.ts";
+import { pnpmStore } from "../src/app/setup.ts";
 import { createRunState } from "../src/agent/run-state.ts";
 import { toolFunctions } from "../src/agent/tools.ts";
 import type { SdkEvent } from "../src/types.ts";

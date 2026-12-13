@@ -6,7 +6,7 @@ import { z } from "zod";
 import { readFile, type ReadFileArgs } from "../tools/file-reader.ts";
 import { listFiles } from "../tools/list-files.ts";
 import { writeFile, type WriteFileArgs } from "../tools/file-writer.ts";
-import { runChecks, type ChecksOptions } from "../app-checks.ts";
+import { runChecks, type ChecksOptions } from "../app/checks.ts";
 import { DEFAULT_LIMITS, guard, guardAsync } from "./run-state.ts";
 
 // Инструменты чтения и записи синхронные, run_checks ждёт процессы

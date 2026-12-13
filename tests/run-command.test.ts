@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runCommand } from "../src/run-command.ts";
+import { runCommand } from "../src/app/run-command.ts";
 
 // Скрипт печатает окружение, которое увидел дочерний процесс
 const PRINT_ENV = ["-e", "console.log(JSON.stringify(process.env))"];

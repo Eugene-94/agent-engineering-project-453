@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWorkspace, isSafeFilePath } from "../src/workspace.ts";
+import { isSafeFilePath } from "../src/paths.ts";
+import { createWorkspace } from "../src/workspace.ts";
 import { readFile } from "../src/tools/file-reader.ts";
 import type { SdkEvent } from "../src/types.ts";
 

@@ -5,8 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildTools, toolFunctions, toolsHash } from "../src/agent/tools.ts";
 import { createRunState } from "../src/agent/run-state.ts";
-import { isAllowedWritePath, writeFile } from "../src/tools/file-writer.ts";
-import { MAX_FILE_BYTES } from "../src/tools/file-reader.ts";
+import { isAllowedWritePath, MAX_FILE_BYTES } from "../src/paths.ts";
+import { writeFile } from "../src/tools/file-writer.ts";
 import type { SdkEvent } from "../src/types.ts";
 import { changedFiles } from "../src/workspace.ts";
 

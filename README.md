@@ -57,7 +57,7 @@ docker run --rm -p 8080:8080 --env-file .env incident-agent
 
 ## Зависимости приложения без сети
 
-Командам в рабочей копии (`make test`, `make lint`, `node src/server.ts`) нужны пакеты incident-lab, а сети у проверки нет. Поэтому пакеты скачиваются заранее в хранилище pnpm, а в рабочую копию ставятся только из него (`src/app-setup.ts`):
+Командам в рабочей копии (`make test`, `make lint`, `node src/server.ts`) нужны пакеты incident-lab, а сети у проверки нет. Поэтому пакеты скачиваются заранее в хранилище pnpm, а в рабочую копию ставятся только из него (`src/app/setup.ts`):
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --trust-lockfile --store-dir $APP_PNPM_STORE
@@ -215,7 +215,7 @@ npx @hexlet/agent-engineering-incident-agent-server start --repo ../incident-lab
 
 **Изменения (`changedFiles`):** файлы из `src/`, `public/`, `tests/`, отличающиеся от `baseSha`, включая новые. Содержимое берётся с диска. Запись того же содержимого изменением не считается. Без изменений — `{}`. Операция `/check tools` выполняет вызовы с правами этапа исправления.
 
-**Проверки (`run_checks`, `src/app-checks.ts`):**
+**Проверки (`run_checks`, `src/app/checks.ts`):**
 
 1. Зависимости ставятся из хранилища pnpm один раз на рабочую копию (признак — `node_modules/.modules.yaml`). Неудача — отказ `APPLICATION_SETUP_FAILED`, а не `passed: false`: чинить код модели незачем.
 2. Изменённые файлы (`changedFiles`) форматируются: `pnpm exec oxfmt ФАЙЛЫ`. Модель не тратит ходы на пробелы, а `make lint` с `oxfmt --check .` не падает на форматировании. Чужие файлы не трогаются.

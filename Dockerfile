@@ -3,7 +3,7 @@ WORKDIR /app
 RUN apk add --no-cache make git
 RUN npm install --global pnpm@12.11.2
 # Хранилище pnpm с пакетами incident-lab. Заполняется здесь, на сборке, пока сеть есть:
-# у проверки сети нет, и установка в рабочей копии берёт пакеты отсюда (src/app-setup.ts).
+# у проверки сети нет, и установка в рабочей копии берёт пакеты отсюда (src/app/setup.ts).
 # app-deps/ — копия package.json и pnpm-lock.yaml из incident-lab (make app-deps)
 ENV APP_PNPM_STORE=/opt/incident-pnpm-store
 COPY app-deps/package.json app-deps/pnpm-lock.yaml /tmp/app-deps/
