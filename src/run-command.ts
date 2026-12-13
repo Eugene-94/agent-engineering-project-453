@@ -17,6 +17,7 @@ export type CommandOptions = {
     timeoutMs: number;
     signal?: AbortSignal;        // сигнал этапа: TOOL_BUDGET, TIME_BUDGET…
     maxOutputBytes?: number;     // по умолчанию DEFAULT_MAX_OUTPUT_BYTES
+    env?: Record<string, string>; // добавки к чистому окружению (только то, что нужно команде)
 };
 
 /**
@@ -40,7 +41,7 @@ export function runCommand(cmd: string, args: string[], opts: CommandOptions): P
 
       // detached: процесс становится лидером новой группы. Туда же попадут все его потомки
       // (make → pnpm → vitest → тест → сервер), и их можно убить одним вызовом killGroup
-      const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: cleanEnv(), detached: true });
+      const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: cleanEnv(opts.env), detached: true });
 
       const timer = setTimeout(() => {
             timedOut = true;
@@ -127,12 +128,22 @@ function killGroup(pid: number | undefined): void {
     }
 }
 
-export function cleanEnv(): Record<string, string> {
-    const home = path.resolve("var/home")
+/**
+ * Окружение команд приложения собирается с нуля: ключи модели и токен GitHub
+ * из process.env сюда не попадают. extra — явные добавки конкретной команды.
+ */
+export function cleanEnv(extra: Record<string, string> = {}): Record<string, string> {
+    const home = path.resolve("var/home");
     mkdirSync(home, { recursive: true });
     return {
         PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         HOME: home,
-        LANG: "C"
-    }
+        LANG: "C",
+        // pnpm сверяет себя с packageManager из package.json приложения и при другой версии
+        // скачивает нужную. Сети нет, поэтому работает установленный pnpm (в образе версия совпадает).
+        // pnpm 12 читает настройки из pnpm_config_*, старые версии — из npm_config_*: задаём обе
+        pnpm_config_manage_package_manager_versions: "false",
+        npm_config_manage_package_manager_versions: "false",
+        ...extra,
+    };
 }

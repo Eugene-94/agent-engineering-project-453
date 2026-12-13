@@ -30,6 +30,7 @@ cp env.example .env   # заполните ключи
 | `MODEL_API_KEY` | Ключ модели (Chat Completions–совместимый провайдер) |
 | `GITHUB_TOKEN` | Fine-grained token на свой репозиторий incident-lab. Используется только кодом публикации |
 | `HOST`, `PORT` | Адрес HTTP-сервера, по умолчанию `0.0.0.0:8080` |
+| `APP_PNPM_STORE` | Хранилище pnpm с пакетами incident-lab. В образе `/opt/incident-pnpm-store`, без переменной `var/pnpm-store` |
 
 ## Использование
 
@@ -52,6 +53,47 @@ curl -X POST localhost:8080/check -d '{"operation":"ingest","events":""}'
 ```bash
 docker build -t incident-agent .
 docker run --rm -p 8080:8080 --env-file .env incident-agent
+```
+
+## Зависимости приложения без сети
+
+Командам в рабочей копии (`make test`, `make lint`, `node src/server.ts`) нужны пакеты incident-lab, а сети у проверки нет. Поэтому пакеты скачиваются заранее в хранилище pnpm, а в рабочую копию ставятся только из него (`src/app-setup.ts`):
+
+```bash
+pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --trust-lockfile --store-dir $APP_PNPM_STORE
+```
+
+| Флаг | Зачем |
+| --- | --- |
+| `--frozen-lockfile` | ставится ровно `pnpm-lock.yaml`, lockfile не переписывается |
+| `--ignore-scripts` | postinstall пакетов не выполняются: это чужой код и походы в сеть |
+| `--prefer-offline` | пакеты берутся из хранилища, в сеть только за недостающими |
+| `--trust-lockfile` | без сверки lockfile с политиками поставки: она ходит в реестр и без сети висит до таймаута. Тот же lockfile сверяется при сборке образа |
+
+Где хранилище заполняется:
+
+- **Образ.** `Dockerfile` копирует `app-deps/package.json` и `app-deps/pnpm-lock.yaml` и выполняет `pnpm install` на сборке, пока сеть есть. `app-deps/` — копия файлов из incident-lab, Docker не видит соседний каталог. После обновления шаблона выполните `make app-deps` и пересоберите образ. Тест `app-deps совпадает с incident-lab` напомнит, если копия устарела.
+- **Своя машина.** `make app-store` один раз заполняет `var/pnpm-store` (нужна сеть, около 225 МБ). Если сеть есть, недостающее докачается и при обычном запуске.
+
+Ловушка с версией pnpm: в incident-lab указан `packageManager: pnpm@12.11.2`, и pnpm другой версии пытается скачать нужную. В окружении команд приложения переключение выключено (`pnpm_config_manage_package_manager_versions=false`). В образе установлена ровно 12.11.2.
+
+Провал установки (нет lockfile, lockfile не совпадает с `package.json`, пакета нет в хранилище, таймаут 3 минуты) останавливает проход с `APPLICATION_SETUP_FAILED`, а хвост вывода pnpm попадает в `detail`.
+
+Проверка на настоящем приложении (медленно, поэтому по запросу):
+
+```bash
+make app-store
+INCIDENT_LAB=../incident-lab make test
+```
+
+Проверка образа без сети:
+
+```bash
+docker build -t incident-agent .
+docker run --rm --network none -v "$PWD/../incident-lab":/lab:ro incident-agent sh -c \
+  'cp -r /lab /tmp/c && rm -rf /tmp/c/node_modules && cd /tmp/c \
+   && pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --trust-lockfile --store-dir $APP_PNPM_STORE \
+   && make test && make lint'
 ```
 
 ## Запуск workflow (phase=investigate)
