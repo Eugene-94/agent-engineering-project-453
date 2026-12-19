@@ -119,7 +119,7 @@ class OutputTail {
 }
 
 /** Убивает всю группу процессов. Минус перед pid означает «группа с этим лидером». */
-function killGroup(pid: number | undefined): void {
+export function killGroup(pid: number | undefined): void {
     if (pid === undefined) return; // процесс не запустился
     try {
         process.kill(-pid, "SIGKILL");

@@ -68,7 +68,7 @@ export async function runChecks(dir: string, opts: ChecksOptions): Promise<Check
 type Step = { title: string; result: CommandResult; passed: boolean; important: boolean };
 
 // pnpm пишет .modules.yaml в конце успешной установки. Модель node_modules писать не может
-function dependenciesInstalled(dir: string): boolean {
+export function dependenciesInstalled(dir: string): boolean {
   return existsSync(path.join(dir, "node_modules", ".modules.yaml"));
 }
 
