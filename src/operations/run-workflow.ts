@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { investigate } from "../agent/investigate.ts";
 import { repair } from "../agent/repair.ts";
+import { TEST_FILE } from "../app/candidate.ts";
 import { checkRegression, type Regression } from "../app/regression.ts";
 import { installDependencies } from "../app/setup.ts";
 import { modelFactory } from "../agent/model.ts";
@@ -67,9 +68,6 @@ export type WorkflowState = {
   updatedAt: string;
   publication?: StatePublication;
 };
-
-// Какие файлы Vitest считает тестами (его include по умолчанию)
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
 /**
  * Workflow.

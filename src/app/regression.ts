@@ -38,27 +38,19 @@ const IMPORT_MARKERS: (string | RegExp)[] = [
     /__vite_ssr_import_\d+__\.\S+ is not a (function|constructor)/,
 ];
 
+/** Итог запуска тестов. exitCode null — процесс убит (таймаут, остановка этапа) или не запустился. */
+export type TestRun = { exitCode: number | null; failedTests: number; runtimeErrors: number; output: string };
+
 /**
- * Новый тест на исходной версии приложения.
- * 1. Запоминает кандидата (изменения src и public относительно baseSha) — в памяти.
- * 2. Возвращает src и public к baseSha; tests/ кандидата остаются.
- * 3. pnpm exec vitest run ТЕСТЫ --reporter=json --outputFile=ФАЙЛ (файл вне копии).
- * 4. Читает отчёт из файла: в режиме json Vitest в stdout его не печатает.
- * 5. В finally возвращает кандидата — при любом исходе, в том числе при исключении.
+ * Запускает файлы тестов на том коде, который сейчас лежит в рабочей копии:
+ * pnpm exec vitest run ТЕСТЫ --reporter=json --outputFile=ФАЙЛ (файл вне копии).
+ * Отчёт читается из файла: в режиме json Vitest в stdout его не печатает.
  */
-export async function checkRegression(
-    dir: string,
-    baseSha: string,
-    testFiles: string[],
-    opts: RegressionOptions,
-): Promise<Regression> {
-    const candidate = Object.entries(await changedFiles(dir, baseSha))
-        .filter(([p]) => CODE_DIRS.some((d) => p.startsWith(`${d}/`)));
+export async function runTests(dir: string, testFiles: string[], opts: RegressionOptions): Promise<TestRun> {
     const reportDir = mkdtempSync(path.join(tmpdir(), "regression-"));
     const reportPath = path.join(reportDir, "vitest.json");
 
     try {
-        await resetToBase(dir, baseSha, CODE_DIRS);
         const run = await runCommand(
             "pnpm",
             ["exec", "vitest", "run", ...testFiles, "--reporter=json", `--outputFile=${reportPath}`],
@@ -76,26 +68,51 @@ export async function checkRegression(
         if (parsed === null) {
             // Отчёта нет: Vitest не запустился, не нашёл файлов или был убит
             return {
-                failedOnBase: false,
+                exitCode: run.exitCode,
                 failedTests: 0,
                 runtimeErrors: 1,
                 output: limit(`vitest ${status}, no JSON report\n${run.output}`, opts.outputBytes),
-                files: testFiles,
             };
         }
-
-        const failedOnBase =
-            run.exitCode !== null && run.exitCode !== 0 && parsed.failedTests > 0 && parsed.runtimeErrors === 0;
         return {
-            failedOnBase,
+            exitCode: run.exitCode,
             failedTests: parsed.failedTests,
             runtimeErrors: parsed.runtimeErrors,
             output: limit([`vitest ${status}`, ...parsed.failures, run.output.trim()].filter(Boolean).join("\n"), opts.outputBytes),
+        };
+    } finally {
+        rmSync(reportDir, { recursive: true, force: true });
+    }
+}
+
+/**
+ * Новый тест на исходной версии приложения.
+ * 1. Запоминает кандидата (изменения src и public относительно baseSha) — в памяти.
+ * 2. Возвращает src и public к baseSha; tests/ кандидата остаются.
+ * 3. Запускает новые тесты (runTests).
+ * 4. В finally возвращает кандидата — при любом исходе, в том числе при исключении.
+ */
+export async function checkRegression(
+    dir: string,
+    baseSha: string,
+    testFiles: string[],
+    opts: RegressionOptions,
+): Promise<Regression> {
+    const candidate = Object.entries(await changedFiles(dir, baseSha))
+        .filter(([p]) => CODE_DIRS.some((d) => p.startsWith(`${d}/`)));
+
+    try {
+        await resetToBase(dir, baseSha, CODE_DIRS);
+        const { exitCode, failedTests, runtimeErrors, output } = await runTests(dir, testFiles, opts);
+        return {
+            failedOnBase: exitCode !== null && exitCode !== 0 && failedTests > 0 && runtimeErrors === 0,
+            failedTests,
+            runtimeErrors,
+            output,
             files: testFiles,
         };
     } finally {
         restoreCandidate(dir, candidate);
-        rmSync(reportDir, { recursive: true, force: true });
     }
 }
 
