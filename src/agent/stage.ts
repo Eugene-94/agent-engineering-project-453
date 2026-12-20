@@ -5,6 +5,10 @@ import { createRunState, guard } from "./run-state.ts";
 import { countingModel, EmptyModelReplyError } from "./model.ts";
 import { validateReport, type Report } from "./report.ts";
 
+export type AcceptResult =
+    | { ok: true }
+    | { ok: false; code: string; message: string; retry: boolean };
+
 /** Всё, чем этапы отличаются друг от друга. Цикл модели, лимиты и проверка отчёта общие. */
 export type StageSpec = {
     stage: ToolStage;                 // набор инструментов
@@ -19,6 +23,7 @@ export type StageSpec = {
     model: Model;
     pass: PassState;
     config: Config;
+    accept?: (signal: AbortSignal) => Promise<AcceptResult>
 };
 
 /**
@@ -66,6 +71,7 @@ export async function runStage(spec: StageSpec): Promise<StageResult> {
 
     let input: string | AgentInputItem[] = spec.task;
     const validationErrors: string[] = [];
+    const candidateErrors: string[] = [];
     let report: Report | null = null;
     let stop = "TURN_BUDGET";
 
@@ -84,15 +90,27 @@ export async function runStage(spec: StageSpec): Promise<StageResult> {
                 requireSource: spec.requireSource,
             });
 
-            if (validation.ok) {
-                report = validation.report;
-                stop = "COMPLETE";
-                break;
-            }
-
-            validationErrors.push(validation.code);
             const history: AgentInputItem[] = result.history;
-            input = [...history, { role: "user", content: rejectionMessage(validation.code, evidenceIds) }];
+            if (!validation.ok) {
+                validationErrors.push(validation.code);
+                input = [...history, { role: "user", content: rejectionMessage(validation.code, evidenceIds) }];
+                continue;
+            } else {
+                const verdict = await runAccept(spec.accept, signal);
+                if (verdict.ok) {
+                    report = validation.report;
+                    stop = "COMPLETE";
+                    break;
+                } else {
+                    signal.throwIfAborted();
+                    candidateErrors.push(verdict.code);
+                    if (!verdict.retry) {
+                        stop = verdict.code;
+                        break;
+                    }
+                    input = [...history, { role: "user", content: candidateMessage(verdict.code, verdict.message) }];
+                }
+            }
         }
     } catch (error) {
         stop = stopReason(error, runState, timeout);
@@ -111,6 +129,7 @@ export async function runStage(spec: StageSpec): Promise<StageResult> {
         inputTokens: null,
         outputTokens: null,
         toolsHash: toolsHash(tools),
+        candidateErrors,
     };
 }
 
@@ -132,6 +151,23 @@ function rejectionMessage(code: string, evidenceIds: Set<string>): string {
       `Available evidence ids: ${[...evidenceIds].join(", ") || "none"}.`,
       "Return a corrected report as JSON only.",
     ].join("\n");
+}
+
+function candidateMessage(code: string, message: string): string {
+    return [
+      `Changes were not accepted: ${code}.`,
+      `${ message }`,
+      'Fix the files with write_file, then return the final report as JSON only.'
+    ].join("\n");
+}
+
+async function runAccept(accept: StageSpec["accept"], signal: AbortSignal): Promise<AcceptResult> {
+    if (!accept) return { ok: true };
+    try {
+        return await accept(signal);
+    } catch (error) {
+        return { ok: false, code: "CHECK_ERROR", message: String(error), retry: false };
+    }
 }
 
 // Исключение из runner.run → код stop этапа.

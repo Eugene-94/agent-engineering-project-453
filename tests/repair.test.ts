@@ -8,6 +8,7 @@ import { investigate } from "../src/agent/investigate.ts";
 import { ScriptedModel } from "../src/agent/model.ts";
 import { repair, repairTask, type RepairArgs } from "../src/agent/repair.ts";
 import { createRunState, DEFAULT_CONFIG } from "../src/agent/run-state.ts";
+import type { AcceptResult } from "../src/agent/stage.ts";
 import { buildTools, toolsHash } from "../src/agent/tools.ts";
 import type { Report } from "../src/agent/report.ts";
 import { readFile } from "../src/tools/file-reader.ts";
@@ -203,6 +204,88 @@ describe("repair: этап исправления", () => {
     expect(result.stop).toBe("TOOL_BUDGET");
     expect(result.calls).toBe(3);
     expect(result.report).toBeNull();
+  });
+});
+
+describe("repair: проверка исправления (accept) и обратная связь", () => {
+  const REPORT = (): ModelReply => ({ calls: [], report: repairReport() });
+  const refuse = (message: string, retry = true): AcceptResult => ({ ok: false, code: "CHECKS_FAILED", message, retry });
+
+  it("неудача → модель видит причину и прошлую переписку, правит файл, вторая попытка принята", async () => {
+    const pass = { counter: 0, modelCalls: 0 };
+    const report = repairReport(); // до исправления: в ссылке хеш исходного src/search.ts
+    const reply: ModelReply = { calls: [], report };
+    const scripted = new ScriptedModel([WRITE_TEST, reply, WRITE_FIX, reply], pass);
+    const inputs: string[] = [];
+    const spy: Model = {
+      getResponse(request) {
+        inputs.push(JSON.stringify(request.input));
+        return scripted.getResponse();
+      },
+      getStreamedResponse() {
+        throw new Error("not used");
+      },
+    };
+    // Проверка смотрит на настоящий файл: принимает, только когда исправление записано
+    const accept = async (): Promise<AcceptResult> =>
+      read("src/search.ts").includes("[1]") ? { ok: true } : refuse("expected [1], got []");
+
+    const result = await repair(args(spy, pass, {}, { accept }));
+
+    expect(result).toMatchObject({ stop: "COMPLETE", report, candidateErrors: ["CHECKS_FAILED"], turns: 4 });
+    expect(result.validationErrors).toEqual([]); // по контракту там только ошибки оформления отчёта
+    expect(inputs[1]).not.toContain("expected [1], got []");
+    expect(inputs[2]).toContain("CHECKS_FAILED");
+    expect(inputs[2]).toContain("expected [1], got []");
+    expect(inputs[2]).toContain("tests/search-url.test.ts"); // прошлый вызов write_file остался в истории
+  });
+
+  it("исправление так и не прошло → TURN_BUDGET, отчёт не принят, записана каждая неудача", async () => {
+    const result = await runScript([WRITE_TEST, REPORT()], { maxTurns: 4 }, { accept: async () => refuse("still broken") });
+
+    expect(result).toMatchObject({ stop: "TURN_BUDGET", report: null, turns: 4 });
+    expect(result.candidateErrors).toEqual(["CHECKS_FAILED", "CHECKS_FAILED", "CHECKS_FAILED"]);
+  });
+
+  it("retry: false → остановка с этим кодом, модель больше не вызывается", async () => {
+    const accept = async (): Promise<AcceptResult> =>
+      ({ ok: false, code: "APPLICATION_SETUP_FAILED", message: "no store", retry: false });
+
+    const result = await runScript([WRITE_TEST, REPORT()], {}, { accept });
+
+    expect(result).toMatchObject({ stop: "APPLICATION_SETUP_FAILED", report: null, turns: 2 });
+    expect(result.candidateErrors).toEqual(["APPLICATION_SETUP_FAILED"]);
+  });
+
+  it("проверка сама упала → CHECK_ERROR, а не MODEL_ERROR: модель не виновата", async () => {
+    const accept = async (): Promise<AcceptResult> => {
+      throw new Error("git failed");
+    };
+
+    expect(await runScript([WRITE_TEST, REPORT()], {}, { accept })).toMatchObject({ stop: "CHECK_ERROR", report: null, turns: 2 });
+  });
+
+  it("время вышло во время проверки → TIME_BUDGET, результат прерванной проверки не записан", async () => {
+    // Ждёт сигнала этапа, как настоящие тесты, и возвращает ложную неудачу: процесс ведь убит
+    const accept = (signal: AbortSignal) =>
+      new Promise<AcceptResult>((resolve) => signal.addEventListener("abort", () => resolve(refuse("killed")), { once: true }));
+
+    const result = await runScript([WRITE_TEST, REPORT()], { timeoutMs: 500 }, { accept });
+
+    expect(result).toMatchObject({ stop: "TIME_BUDGET", report: null, candidateErrors: [] });
+  });
+
+  it("отчёт оформлен неверно → проверка не запускается, пока он не исправлен", async () => {
+    let checks = 0;
+    const accept = async (): Promise<AcceptResult> => {
+      checks++;
+      return { ok: true };
+    };
+
+    const result = await runScript([WRITE_TEST, { calls: [], report: "not a report" }, REPORT()], {}, { accept });
+
+    expect(result).toMatchObject({ stop: "COMPLETE", validationErrors: ["INVALID_REPORT"], candidateErrors: [] });
+    expect(checks).toBe(1);
   });
 });
 

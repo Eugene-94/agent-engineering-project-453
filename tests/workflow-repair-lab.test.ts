@@ -90,11 +90,12 @@ describe.skipIf(!process.env.INCIDENT_LAB)("phase=repair на настоящем
       : []),
     { calls: [], report: report() },
   ];
-  const input = (r: ModelReply[]): RunInput => ({
+  const input = (r: ModelReply[], extra: Partial<RunInput> = {}): RunInput => ({
     repository: { url: LAB },
     event: event(),
     model: { provider: "scripted", replies: r },
     phase: "repair",
+    ...extra,
   });
   async function run(i: RunInput): Promise<Run> {
     const result = await runWorkflow(i, workDir);
@@ -112,10 +113,12 @@ describe.skipIf(!process.env.INCIDENT_LAB)("phase=repair на настоящем
     if (savedStore === undefined) delete process.env.APP_PNPM_STORE;
   });
 
-  it("тест через клиентский searchUrl падает на исходной версии на проверке → REGRESSION_REPRODUCED", async () => {
+  it("тест через клиентский searchUrl падает на исходной версии, исправление проходит все проверки → VERIFIED_LOCAL", async () => {
     const result = await run(input(replies(REGRESSION_TEST, true)));
 
-    expect(result.stop).toBe("REGRESSION_REPRODUCED");
+    expect(result.stop).toBe("VERIFIED_LOCAL");
+    expect(result.checks?.passed).toBe(true);
+    expect(result.verification).toMatchObject({ passed: true, errors: 0, successes: 3 });
     expect(result.regression).toMatchObject({ failedOnBase: true, failedTests: 1, runtimeErrors: 0 });
     expect(result.changedFiles?.["public/api.js"]).toContain("?q=");
   }, 120_000);
@@ -131,10 +134,25 @@ describe.skipIf(!process.env.INCIDENT_LAB)("phase=repair на настоящем
       content: "export function searchUrl(term) {\n  return `/api/search?q=${encodeURIComponent(term)}`;\n}\nexport const buildSearchUrl = searchUrl;\n",
     }));
 
-    const result = await run(input(r));
+    const result = await run(input(r, { config: { maxTurns: 3 } })); // ровно одна проверка кандидата
 
     expect(result.stop).toBe("REGRESSION_NOT_REPRODUCED");
     expect(result.regression).toMatchObject({ failedOnBase: false, runtimeErrors: 1 });
     expect(result.regression?.output).toContain("is not a function");
+  }, 120_000);
+
+  it("патч на одну книгу: свой тест, все тесты и линтер зелёные, но поиск неверен → VERIFICATION_FAILED", async () => {
+    const r = replies(REGRESSION_TEST, false);
+    r.splice(4, 0, call("write_file", {
+      path: "public/api.js",
+      content: "export function searchUrl(term) {\n  return `/api/search?q=${encodeURIComponent(term ? \"книга\" : term)}`;\n}\n",
+    }));
+
+    const result = await run(input(r, { config: { maxTurns: 3 } }));
+
+    expect(result.stop).toBe("VERIFICATION_FAILED");
+    expect(result.regression?.failedOnBase).toBe(true);
+    expect(result.checks?.passed).toBe(true);
+    expect(result.verification).toMatchObject({ passed: false, errors: 2 });
   }, 120_000);
 });

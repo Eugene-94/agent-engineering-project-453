@@ -1,18 +1,19 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildIncidentKey } from "../src/incident.ts";
 import { runWorkflow, type Run, type RunInput } from "../src/operations/run-workflow.ts";
 import type { ModelReply, SdkEvent } from "../src/types.ts";
-import { startFakeGithub, type FakeGithub } from "./helpers/fake-github.ts";
+import { startFakeGithub } from "./helpers/fake-github.ts";
 import {
   ALWAYS_PASSING_TEST,
+  CLIENT_TEST,
   FIXED_SEARCH,
   IMPORTING_TEST,
-  REPRODUCING_TEST,
-  toyAppFiles,
+  toyShopAppFiles,
 } from "./helpers/toy-app.ts";
+import { FIXED_API } from "./helpers/toy-shop.ts";
 
 const EVENT = {
   event_id: "e1",
@@ -48,34 +49,30 @@ const INVESTIGATION: ModelReply[] = [
   call("read_file", { path: "src/search.ts" }),
   { calls: [], report: report() },
 ];
-const REPAIR_DONE: ModelReply = { calls: [], report: report({ title: "Сервер принимает параметр клиента" }) };
+const REPAIR_DONE: ModelReply = { calls: [], report: report({ title: "Клиент шлёт q" }) };
+const TEST_PATH = "tests/search.test.ts";
+const ADD_TEST = write(TEST_PATH, CLIENT_TEST);
+const FIX = write("public/api.js", FIXED_API);
+// Патч под один запрос: свой тест, все тесты и линтер зелёные, но другие строки поиска не работают
+const ONE_BOOK = write("public/api.js", "export const searchUrl = () => '/api/search?q=' + encodeURIComponent('книга');\n");
 
-let gh: FakeGithub;
 let root: string;
-let workDir: string;
 let savedStore: string | undefined;
 
-beforeAll(async () => {
-  gh = await startFakeGithub();
+beforeAll(() => {
   root = mkdtempSync(path.join(tmpdir(), "wf-repair-"));
   // Хранилище pnpm общее на файл: игрушечные зависимости — локальные каталоги, сети не нужно
   savedStore = process.env.APP_PNPM_STORE;
   process.env.APP_PNPM_STORE = path.join(root, "store");
 });
 afterAll(() => {
-  gh.close();
   rmSync(root, { recursive: true, force: true });
   if (savedStore === undefined) delete process.env.APP_PNPM_STORE;
   else process.env.APP_PNPM_STORE = savedStore;
 });
-beforeEach(() => {
-  gh.reset();
-  workDir = mkdtempSync(path.join(root, "work-"));
-});
-afterEach(() => rmSync(workDir, { recursive: true, force: true }));
 
 const input = (replies: ModelReply[], extra: Partial<RunInput> = {}): RunInput => ({
-  repository: { files: toyAppFiles() },
+  repository: { files: toyShopAppFiles() },
   event: EVENT,
   model: { provider: "scripted", replies },
   phase: "repair",
@@ -83,44 +80,142 @@ const input = (replies: ModelReply[], extra: Partial<RunInput> = {}): RunInput =
 });
 
 async function run(i: RunInput): Promise<Run> {
+  const workDir = mkdtempSync(path.join(root, "work-"));
   const result = await runWorkflow(i, workDir);
   if ("error" in result) throw new Error(`unexpected error ${result.error}`);
+  expect(readdirSync(workDir)).toEqual([]); // рабочая копия удалена при любом исходе
   return result;
 }
 
-describe("runWorkflow, phase=repair", () => {
-  it("тест падает на исходной версии → REGRESSION_REPRODUCED, всё сохранено в Run", async () => {
-    const result = await run(
-      input([...INVESTIGATION, write("tests/search.test.ts", REPRODUCING_TEST), write("src/search.ts", FIXED_SEARCH), REPAIR_DONE]),
-    );
+// Скрипт повторяет последний ответ, и отклонённый кандидат проверялся бы до конца бюджета.
+// turns(N) даёт этапу ровно N обращений к модели (расследованию нужно 3)
+const turns = (maxTurns: number) => ({ config: { maxTurns } });
 
-    expect(result.stop).toBe("REGRESSION_REPRODUCED");
+// Файл состояния во временном каталоге теста
+function stateFile() {
+  const statePath = path.join(mkdtempSync(path.join(root, "state-")), "state.json");
+  return { statePath, state: () => JSON.parse(readFileSync(statePath, "utf8")) as { stage: string; lastStop: string } };
+}
+
+// Тесты независимы (своя рабочая копия, свой файл состояния, свой GitHub) и идут одновременно
+describe.concurrent("runWorkflow, phase=repair", { timeout: 60_000 }, () => {
+  it("исправление прошло все проверки → VERIFIED_LOCAL, всё сохранено в Run и в состоянии", async () => {
+    const { statePath, state } = stateFile();
+    const result = await run(input([...INVESTIGATION, ADD_TEST, FIX, REPAIR_DONE], { statePath }));
+
+    expect(result.stop).toBe("VERIFIED_LOCAL");
     expect(result.investigation?.stop).toBe("COMPLETE");
-    expect(result.repair?.stop).toBe("COMPLETE");
+    expect(result.repair).toMatchObject({ stop: "COMPLETE", candidateErrors: [], turns: 3 }); // ответы идут сквозным счётчиком
     expect(result.repair?.trace.map((t) => t.name)).toEqual(["write_file", "write_file"]);
-    expect(result.changedFiles).toEqual({ "src/search.ts": FIXED_SEARCH, "tests/search.test.ts": REPRODUCING_TEST });
-    expect(result.regression).toMatchObject({
-      failedOnBase: true,
-      failedTests: 1,
-      runtimeErrors: 0,
-      files: ["tests/search.test.ts"],
-    });
+    expect(result.changedFiles).toEqual({ "public/api.js": FIXED_API, [TEST_PATH]: CLIENT_TEST });
+    expect(result.regression).toMatchObject({ failedOnBase: true, failedTests: 1, runtimeErrors: 0, files: [TEST_PATH] });
     expect(result.regression?.output).toContain("AssertionError");
+    expect(result.checks?.passed).toBe(true);
+    expect(result.verification).toMatchObject({ passed: true, errors: 0, successes: 3, release: result.baseSha });
     // хеш набора исправления, а не расследования: модель видела все пять инструментов
     expect(result.toolsHash).toBe(result.repair?.toolsHash);
     expect(result.toolsHash).not.toBe(result.investigation?.toolsHash);
-    expect(readdirSync(workDir)).toEqual([]); // копия удалена
+    expect(state()).toMatchObject({ stage: "verified", lastStop: "VERIFIED_LOCAL" });
   });
 
-  it("проход без правки кода, только тест — тоже воспроизведение (исправление не обязательно на этом шаге)", async () => {
-    const result = await run(input([...INVESTIGATION, write("tests/search.test.ts", REPRODUCING_TEST), REPAIR_DONE]));
+  it("dryRun: проверки те же, исход DRY_RUN, файл состояния не создаётся", async () => {
+    const { statePath } = stateFile();
+    const result = await run(input([...INVESTIGATION, ADD_TEST, FIX, REPAIR_DONE], { statePath, dryRun: true }));
 
-    expect(result.stop).toBe("REGRESSION_REPRODUCED");
+    expect(result.stop).toBe("DRY_RUN");
+    expect(result.verification?.passed).toBe(true);
+    expect(existsSync(statePath)).toBe(false);
+  });
+
+  it("первый кандидат отклонён, модель исправилась → VERIFIED_LOCAL, отказ остался в журнале", async () => {
+    const result = await run(input([...INVESTIGATION, ADD_TEST, ONE_BOOK, REPAIR_DONE, FIX, REPAIR_DONE]));
+
+    expect(result.stop).toBe("VERIFIED_LOCAL");
+    expect(result.repair).toMatchObject({ candidateErrors: ["VERIFICATION_FAILED"], turns: 5 });
+    expect(result.verification?.passed).toBe(true); // итог последней проверки, а не первой
+    expect(result.changedFiles?.["public/api.js"]).toBe(FIXED_API);
+  });
+
+  it("патч на одну книгу: тесты и линтер зелёные → VERIFICATION_FAILED, стадия regression_reproduced", async () => {
+    const { statePath, state } = stateFile();
+    const result = await run(input([...INVESTIGATION, ADD_TEST, ONE_BOOK, REPAIR_DONE], { ...turns(3), statePath }));
+
+    expect(result).toMatchObject({
+      stop: "VERIFICATION_FAILED",
+      repair: { stop: "TURN_BUDGET", report: null },
+      regression: { failedOnBase: true },
+      checks: { passed: true },
+      verification: { passed: false, errors: 2 },
+    });
+    expect(state()).toMatchObject({ stage: "regression_reproduced", lastStop: "VERIFICATION_FAILED" });
+  });
+
+  it("только тест, без исправления → CHECKS_FAILED, дефект воспроизведён", async () => {
+    const result = await run(input([...INVESTIGATION, ADD_TEST, REPAIR_DONE, REPAIR_DONE], turns(3)));
+
+    expect(result).toMatchObject({ stop: "CHECKS_FAILED", regression: { failedOnBase: true }, checks: { passed: false } });
+    expect(result).not.toHaveProperty("verification");
+  });
+
+  it("после отказа модель подменила тест на всегда зелёный → REGRESSION_NOT_REPRODUCED", async () => {
+    const badLint = write("src/extra.ts", "// BAD_LINT\n");
+    const alwaysGreen = write(TEST_PATH, ALWAYS_PASSING_TEST);
+    const result = await run(
+      input([...INVESTIGATION, ADD_TEST, FIX, badLint, REPAIR_DONE, alwaysGreen, REPAIR_DONE], turns(6)),
+    );
+
+    expect(result.stop).toBe("REGRESSION_NOT_REPRODUCED");
+    expect(result.repair?.candidateErrors).toEqual(["CHECKS_FAILED", "REGRESSION_NOT_REPRODUCED"]);
+    expect(result.regression?.failedOnBase).toBe(false);
+  });
+
+  it("время вышло посреди второй проверки → в Run остаётся итог первой, полной", async () => {
+    const { statePath, state } = stateFile();
+    const badLint = write("src/extra.ts", "// BAD_LINT\n");
+    const hangs = write(TEST_PATH, "// HANG EXPECT:public/api.js:?q=\n");
+    const result = await run(
+      input([...INVESTIGATION, ADD_TEST, FIX, badLint, REPAIR_DONE, hangs, REPAIR_DONE], {
+        statePath,
+        config: { timeoutMs: 10_000 },
+      }),
+    );
+
+    expect(result.repair).toMatchObject({ stop: "TIME_BUDGET", candidateErrors: ["CHECKS_FAILED"], turns: 6 });
+    expect(result).toMatchObject({ stop: "CHECKS_FAILED", regression: { failedOnBase: true } });
+    expect(state().stage).toBe("regression_reproduced");
+  });
+
+  it("маршрут, который проверка не знает → UNSUPPORTED_ROUTE сразу, без новых попыток", async () => {
+    const event = { ...EVENT, tags: { route: "/api/foo" } };
+    const key = buildIncidentKey(event);
+    const done = { calls: [], report: report({ incidentKey: key }) };
+    const result = await run(input([...INVESTIGATION.slice(0, 2), done, ADD_TEST, FIX, done], { event }));
+
+    expect(result.stop).toBe("UNSUPPORTED_ROUTE");
+    expect(result.repair).toMatchObject({ candidateErrors: ["UNSUPPORTED_ROUTE"], turns: 3 });
+  });
+
+  it("команды оболочки в тексте ответа не выполняются", async () => {
+    const marker = path.join(root, "pwned");
+    const shell = `touch ${marker}; $(touch ${marker})`;
+    const result = await run(
+      input([
+        ...INVESTIGATION,
+        ADD_TEST,
+        FIX,
+        { calls: [], report: shell }, // просто текст вместо отчёта
+        { calls: [], report: report({ title: shell, action: shell }) }, // и внутри принятого отчёта
+      ]),
+    );
+
+    expect(result.stop).toBe("VERIFIED_LOCAL");
+    expect(result.repair?.validationErrors).toHaveLength(1);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("тест проходит и на базе → REGRESSION_NOT_REPRODUCED", async () => {
     const result = await run(
-      input([...INVESTIGATION, write("tests/search.test.ts", ALWAYS_PASSING_TEST), write("src/search.ts", FIXED_SEARCH), REPAIR_DONE]),
+      input([...INVESTIGATION, write(TEST_PATH, ALWAYS_PASSING_TEST), FIX, REPAIR_DONE], turns(3)),
     );
 
     expect(result.stop).toBe("REGRESSION_NOT_REPRODUCED");
@@ -131,11 +226,11 @@ describe("runWorkflow, phase=repair", () => {
     const result = await run(
       input([
         ...INVESTIGATION,
-        write("tests/search.test.ts", IMPORTING_TEST),
+        write(TEST_PATH, IMPORTING_TEST),
         write("src/search-params.ts", "export const x = 1;\n"),
         write("src/search.ts", FIXED_SEARCH),
         REPAIR_DONE,
-      ]),
+      ], turns(4)),
     );
 
     expect(result.stop).toBe("REGRESSION_NOT_REPRODUCED");
@@ -143,7 +238,7 @@ describe("runWorkflow, phase=repair", () => {
   });
 
   it("ничего не изменено → NO_CHANGE, тест не запускается", async () => {
-    const result = await run(input([...INVESTIGATION, REPAIR_DONE]));
+    const result = await run(input([...INVESTIGATION, REPAIR_DONE], turns(3)));
 
     expect(result.stop).toBe("NO_CHANGE");
     expect(result.changedFiles).toEqual({});
@@ -152,7 +247,7 @@ describe("runWorkflow, phase=repair", () => {
 
   it("правка без нового теста → REGRESSION_TEST_REQUIRED; вспомогательный файл в tests/ — не тест", async () => {
     const result = await run(
-      input([...INVESTIGATION, write("src/search.ts", FIXED_SEARCH), write("tests/helpers/url.ts", "export {};\n"), REPAIR_DONE]),
+      input([...INVESTIGATION, write("src/search.ts", FIXED_SEARCH), write("tests/helpers/url.ts", "export {};\n"), REPAIR_DONE], turns(3)),
     );
 
     expect(result.stop).toBe("REGRESSION_TEST_REQUIRED");
@@ -163,10 +258,10 @@ describe("runWorkflow, phase=repair", () => {
     const result = await run(
       input([
         ...INVESTIGATION,
-        write("tests/application.test.ts", REPRODUCING_TEST),
+        write("tests/application.test.ts", CLIENT_TEST),
         write("src/search.ts", FIXED_SEARCH),
         REPAIR_DONE,
-      ]),
+      ], turns(3)),
     );
 
     expect(result.repair?.trace[0]?.result).toEqual({ ok: false, error: "PATH_DENIED" });
@@ -177,12 +272,12 @@ describe("runWorkflow, phase=repair", () => {
   it("этап исправления не закончил (бюджет) → его stop, кандидат не проверяется", async () => {
     // последний ответ повторяется: модель пишет тест, пока не кончатся вызовы инструментов
     const result = await run(
-      input([...INVESTIGATION, write("tests/search.test.ts", REPRODUCING_TEST)], { config: { maxToolCalls: 3 } }),
+      input([...INVESTIGATION, ADD_TEST], { config: { maxToolCalls: 3 } }),
     );
 
     expect(result.stop).toBe("TOOL_BUDGET");
     expect(result.repair?.report).toBeNull();
-    expect(result.changedFiles).toEqual({ "tests/search.test.ts": REPRODUCING_TEST });
+    expect(result.changedFiles).toEqual({ [TEST_PATH]: CLIENT_TEST });
     expect(result).not.toHaveProperty("regression");
   });
 
@@ -203,7 +298,7 @@ describe("runWorkflow, phase=repair", () => {
   });
 
   it("зависимости не поставились → APPLICATION_SETUP_FAILED до модели, с причиной в detail", async () => {
-    const { "pnpm-lock.yaml": _, ...noLock } = toyAppFiles();
+    const { "pnpm-lock.yaml": _, ...noLock } = toyShopAppFiles();
     const result = await run(input(INVESTIGATION, { repository: { files: noLock } }));
 
     expect(result.stop).toBe("APPLICATION_SETUP_FAILED");
@@ -211,34 +306,29 @@ describe("runWorkflow, phase=repair", () => {
     expect(result).not.toHaveProperty("investigation");
   });
 
-  it("с github: issue создаётся до исправления и остаётся в результате", async () => {
-    const result = await run(
-      input([...INVESTIGATION, write("tests/search.test.ts", REPRODUCING_TEST), REPAIR_DONE], {
-        github: { repository: "student/incident-lab", apiBase: gh.apiBase },
-      }),
-    );
+  it("issue открыт, исправление не удалось → issue в результате, стадия issue_opened", async () => {
+    const gh = await startFakeGithub();
+    const { statePath, state } = stateFile();
+    try {
+      const github = { repository: "student/incident-lab", apiBase: gh.apiBase };
+      const result = await run(input([...INVESTIGATION, REPAIR_DONE], { ...turns(3), github, statePath }));
 
-    expect(result.stop).toBe("REGRESSION_REPRODUCED");
-    expect(result.publication?.issueNumber).toBe(1);
-    expect(gh.issues).toHaveLength(1);
+      expect(result.stop).toBe("NO_CHANGE");
+      expect(result.publication?.issueNumber).toBe(1);
+      expect(gh.issues).toHaveLength(1);
+      expect(state()).toMatchObject({ stage: "issue_opened", lastStop: "NO_CHANGE" });
+    } finally {
+      await gh.close();
+    }
   });
 
-  it("сквозной счётчик ответов: исправление продолжает тот же массив", async () => {
-    const result = await run(input([...INVESTIGATION, write("tests/search.test.ts", REPRODUCING_TEST), REPAIR_DONE]));
+  it("повторный неудачный запуск не откатывает стадию", async () => {
+    const { statePath, state } = stateFile();
 
-    expect(result.investigation?.turns).toBe(3);
-    expect(result.repair?.turns).toBe(2);
-  });
+    await run(input([...INVESTIGATION, ADD_TEST, REPAIR_DONE], { ...turns(3), statePath }));
+    expect(state()).toMatchObject({ stage: "regression_reproduced", lastStop: "CHECKS_FAILED" });
 
-  it("statePath: стадия regression_reproduced, при неудаче стадия не поднимается", async () => {
-    const statePath = path.join(root, `state-${Date.now()}.json`);
-    const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { stage: string; lastStop: string };
-
-    await run(input([...INVESTIGATION, write("tests/search.test.ts", ALWAYS_PASSING_TEST), REPAIR_DONE], { statePath }));
-    expect(state()).toMatchObject({ stage: "investigated", lastStop: "REGRESSION_NOT_REPRODUCED" });
-
-    await run(input([...INVESTIGATION, write("tests/search.test.ts", REPRODUCING_TEST), REPAIR_DONE], { statePath }));
-    expect(state()).toMatchObject({ stage: "regression_reproduced", lastStop: "REGRESSION_REPRODUCED" });
-    expect(existsSync(statePath)).toBe(true);
+    await run(input([...INVESTIGATION, REPAIR_DONE], { ...turns(3), statePath }));
+    expect(state()).toMatchObject({ stage: "regression_reproduced", lastStop: "NO_CHANGE" });
   });
 });

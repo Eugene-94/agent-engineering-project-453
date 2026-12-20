@@ -95,4 +95,5 @@ export type StageResult = {
     inputTokens: number | null;
     outputTokens: number | null;
     toolsHash: string;
+    candidateErrors: string[];
 };

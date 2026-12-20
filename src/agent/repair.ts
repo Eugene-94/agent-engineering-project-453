@@ -3,7 +3,7 @@ import type { Config, PassState, SdkEvent, StageResult } from "../types.ts";
 import { baseFiles } from "../workspace.ts";
 import type { Report } from "./report.ts";
 import { REPAIR_SYSTEM } from "./prompt.ts";
-import { runStage } from "./stage.ts";
+import { runStage, type StageSpec } from "./stage.ts";
 import type { RepairOptions } from "./tools.ts";
 
 export type RepairArgs = {
@@ -18,6 +18,7 @@ export type RepairArgs = {
     // а отчёт исправления может на них ссылаться без повторного чтения
     investigation: { report: Report; evidence: StageResult["evidence"] };
     checks?: Omit<RepairOptions, "baseSha" | "frozen">; // хранилище pnpm и окружение (тесты)
+    accept?: StageSpec["accept"],
 };
 
 /**
@@ -42,6 +43,7 @@ export async function repair(args: RepairArgs): Promise<StageResult> {
         model: args.model,
         pass: args.pass,
         config: args.config,
+        ...(args.accept ? { accept: args.accept } : {}),
     });
 }
 

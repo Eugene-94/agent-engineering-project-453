@@ -3,8 +3,8 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { investigate } from "../agent/investigate.ts";
 import { repair } from "../agent/repair.ts";
-import { TEST_FILE } from "../app/candidate.ts";
-import { checkRegression, type Regression } from "../app/regression.ts";
+import { checkCandidate, type CandidateResult } from "../app/candidate.ts";
+import { type Regression } from "../app/regression.ts";
 import { installDependencies } from "../app/setup.ts";
 import { modelFactory } from "../agent/model.ts";
 import { configFrom } from "../agent/run-state.ts";
@@ -14,6 +14,8 @@ import type { PassState, Repository, StageResult } from "../types.ts";
 import { changedFiles, createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
 import type { InvestigateInput } from "./investigate.ts";
 import { publishIssue } from "./publish-issue.ts";
+import type { AcceptResult } from "../agent/stage.ts";
+import type { Verification } from "../app/verify.ts";
 
 export type Phase = "investigate" | "repair" | "ci";
 
@@ -43,6 +45,8 @@ export type Run = {
   configHash: string;
   inputHash: string;
   toolsHash?: string;
+  checks?: CandidateResult["checks"];
+  verification?: Verification;
 };
 
 /**
@@ -50,7 +54,9 @@ export type Run = {
  * повторный запуск не откатывает стадию назад (неудачное повторное расследование
  * не отменяет уже открытый issue). Следующие этапы добавят сюда свои вехи (PR, CI).
  */
-export const STAGES = ["started", "investigated", "issue_opened", "regression_reproduced"] as const;
+export const STAGES = ["started", "investigated", "issue_opened", "regression_reproduced", "verified"] as const;
+const NOT_FIXABLE = ["APPLICATION_SETUP_FAILED", "UNSUPPORTED_ROUTE"];
+
 export type Stage = (typeof STAGES)[number];
 
 /** Ссылка на issue и куда он опубликован (OWNER/NAME): чужую ссылку не переносим. */
@@ -73,7 +79,7 @@ export type WorkflowState = {
  * Workflow.
  * phase=investigate: копия приложения → расследование → issue → состояние.
  * phase=repair: копия → зависимости → расследование → issue → исправление → новый тест
- * на исходной версии. Проверки кандидата и PR — следующие шаги проекта.
+ * на исходной версии.
  * Отказы по ходу прохода (цель GitHub, ревизия, бюджеты) — это stop в обычном результате,
  * а { error } — только для входа, который нельзя выполнить вообще.
  */
@@ -214,6 +220,25 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
       return finish({ stop, ...common, ...withPublication });
     }
 
+    const route = input.event.tags?.route ?? "";
+    let candidate: CandidateResult | undefined;
+    const accept = async (signal: AbortSignal): Promise<AcceptResult> => {
+      const result = await checkCandidate(ws.dir, ws.baseSha, route, { outputBytes: config.outputBytes, signal });
+
+      // Прерванную проверку не запоминаем: её результат неполный
+      if (result.ok || !signal.aborted) candidate = result;
+
+      if (result.ok) return { ok: true };
+
+      const code = result.stop ?? "CHECK_ERROR";
+      return {
+        ok: false,
+        code,
+        message: result.feedback ?? "",
+        retry: !NOT_FIXABLE.includes(code),
+      };
+    };
+
     // --- исправление ---
     const repaired = await repair({
       event: input.event,
@@ -224,33 +249,27 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
       config,
       baseSha: ws.baseSha,
       investigation: { report: investigation.report, evidence: investigation.evidence },
+      accept,
     });
     const changed = await changedFiles(ws.dir, ws.baseSha);
     // Набор исправления включает все инструменты расследования с теми же описаниями,
     // поэтому его хеш описывает всё, что модель видела за проход
     const repairFields = { ...common, toolsHash: repaired.toolsHash, repair: repaired, changedFiles: changed };
 
-    // Новые тесты: изменённые файлы tests/ с именем теста. Существующие тесты сюда не попадут:
-    // write_file их не пишет (frozen), поэтому каждый изменённый тест — новый
-    const newTests = Object.keys(changed).filter((p) => p.startsWith("tests/") && TEST_FILE.test(p));
+    const repairStop = repaired.report !== null
+    ? (input.dryRun ? "DRY_RUN" : "VERIFIED_LOCAL")
+    : (repaired.candidateErrors.at(-1) ?? repaired.stop);
 
-    let repairStop: string;
-    let regression: Regression | undefined;
-    if (repaired.report === null) {
-      repairStop = repaired.stop; // бюджет, время, пустой ответ: кандидат не предложен
-    } else if (Object.keys(changed).length === 0) {
-      repairStop = "NO_CHANGE";
-    } else if (newTests.length === 0) {
-      repairStop = "REGRESSION_TEST_REQUIRED";
-    } else {
-      regression = await checkRegression(ws.dir, ws.baseSha, newTests, { outputBytes: config.outputBytes });
-      // Итоговые исходы (VERIFIED_LOCAL, PR_OPENED) требуют проверок кандидата — следующие шаги.
-      // До них успех этого шага — подтверждённый на исходной версии дефект
-      repairStop = regression.failedOnBase ? "REGRESSION_REPRODUCED" : "REGRESSION_NOT_REPRODUCED";
-    }
-
-    save(repairStop, regression?.failedOnBase ? "regression_reproduced" : investigated, investigation.report, publication);
-    return finish({ stop: repairStop, ...repairFields, ...(regression ? { regression } : {}), ...withPublication });
+    const stage = repaired.report ? "verified" : candidate?.regression?.failedOnBase ? "regression_reproduced" : investigated;
+    save(repairStop, stage, investigation.report, publication);
+    return finish({
+      stop: repairStop,
+      ...repairFields,
+      ...(candidate?.regression ? { regression: candidate.regression } : {}),
+      ...(candidate?.checks ? { checks: candidate.checks } : {}),
+      ...(candidate?.verification ? { verification: candidate.verification } : {}),
+      ...withPublication
+    });
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
