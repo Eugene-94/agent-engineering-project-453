@@ -112,10 +112,19 @@ describe.concurrent("runWorkflow, phase=repair", { timeout: 60_000 }, () => {
     expect(result.regression?.output).toContain("AssertionError");
     expect(result.checks?.passed).toBe(true);
     expect(result.verification).toMatchObject({ passed: true, errors: 0, successes: 3, release: result.baseSha });
-    // хеш набора исправления, а не расследования: модель видела все пять инструментов
+    // хеш набора исправления, а не расследования: модель видела все шесть инструментов
     expect(result.toolsHash).toBe(result.repair?.toolsHash);
     expect(result.toolsHash).not.toBe(result.investigation?.toolsHash);
     expect(state()).toMatchObject({ stage: "verified", lastStop: "VERIFIED_LOCAL" });
+  });
+
+  it("verify_app говорит «прошло», но тест всегда зелёный → решает проверка workflow, а не модель", async () => {
+    const result = await run(
+      input([...INVESTIGATION, write(TEST_PATH, ALWAYS_PASSING_TEST), FIX, call("verify_app"), REPAIR_DONE], turns(4)),
+    );
+
+    expect(result.repair?.trace.at(-1)).toMatchObject({ name: "verify_app", result: { ok: true, data: { passed: true } } });
+    expect(result.stop).toBe("REGRESSION_NOT_REPRODUCED");
   });
 
   it("dryRun: проверки те же, исход DRY_RUN, файл состояния не создаётся", async () => {

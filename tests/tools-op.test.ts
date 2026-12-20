@@ -145,14 +145,19 @@ describe("runTools (/check tools)", () => {
   });
 
   it("неизвестные инструменты и имена из Object.prototype — TOOL_DENIED", async () => {
-    // verify_app появится на шаге 6
-    const result = await ok(input([{ name: "verify_app" }, { name: "constructor" }, { name: "toString" }]));
+    const result = await ok(input([{ name: "run_shell" }, { name: "constructor" }, { name: "toString" }]));
     expect(result.results).toEqual(Array(3).fill({ ok: false, error: "TOOL_DENIED" }));
   });
 
   it("run_checks без package.json — APPLICATION_SETUP_FAILED, а не провал проверок", async () => {
     const result = await ok(input([{ name: "run_checks", arguments: {} }]));
     expect(result.results[0]).toEqual({ ok: false, error: "APPLICATION_SETUP_FAILED" });
+  });
+
+  it("verify_app доступен; маршрут, который проверка не знает, — UNSUPPORTED_ROUTE", async () => {
+    const event = { ...EVENT, tags: { route: "/api/foo" } } as SdkEvent;
+    const result = await ok(input([{ name: "verify_app" }], { event }));
+    expect(result.results).toEqual([{ ok: false, error: "UNSUPPORTED_ROUTE" }]);
   });
 
   it("config.outputBytes применяется: большой ответ заменяется на OUTPUT_LIMIT", async () => {

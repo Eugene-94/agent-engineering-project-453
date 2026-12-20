@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRunState } from "../src/agent/run-state.ts";
+import { toolFunctions } from "../src/agent/tools.ts";
+import { validateReport } from "../src/agent/report.ts";
 import { verifyApp, type Verification, type VerifyOptions } from "../src/app/verify.ts";
+import type { SdkEvent, ToolResult } from "../src/types.ts";
 import { BUGGY_API, FIXED_API, FIXED_CART_SERVER, FIXED_ORDER_SERVER, SHOP_SERVER } from "./helpers/toy-shop.ts";
 
 const write = (dir: string, file: string, content: string) => {
@@ -235,4 +239,68 @@ describe.skipIf(!process.env.INCIDENT_LAB)("verifyApp на настоящем in
   });
 
   const passedCount = (v: Verification) => v.checks.filter((c) => c.passed).length;
+});
+
+describe("инструмент verify_app", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "shop-tool-"));
+    write(dir, "package.json", '{"type":"module"}');
+    write(dir, "node_modules/.modules.yaml", "");
+    write(dir, "src/server.ts", SHOP_SERVER);
+    write(dir, "public/api.js", FIXED_API);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const tool = (route?: string) => {
+    const event = { event_id: "e1", ...(route ? { tags: { route } } : {}) } as SdkEvent;
+    const state = createRunState();
+    const fns = toolFunctions(event, dir, state, { maxToolCalls: 10, outputBytes: 26_000 }, "repair", { baseSha: "sha-1" });
+    return { state, run: async () => JSON.parse(await fns.verify_app!({})) as ToolResult<Verification> };
+  };
+
+  it("маршрут берёт из события, возвращает Verification и свидетельство verification:RUNID", async () => {
+    const { state, run } = tool("/api/search");
+    const r = await run();
+
+    if (!r.ok) throw new Error(r.error);
+    expect(r.data).toMatchObject({ passed: true, errors: 0, successes: 3, release: "sha-1" });
+    const id = `verification:${r.data.runId}`;
+    expect(r.evidence).toEqual([{ id, kind: "verification", value: r.data }]);
+    expect(state.trace.map((t) => t.name)).toEqual(["verify_app"]);
+
+    // На свидетельство можно сослаться в отчёте
+    const report = {
+      incidentKey: "k", title: "t", questions: [], action: "a",
+      facts: [{ claim: "поиск работает", refs: ["event:e1", id] }],
+      hypotheses: [{ claim: "c", refs: [id], check: "x" }],
+    };
+    const ctx = { incidentKey: "k", eventId: "e1", evidenceIds: new Set(["event:e1", ...state.evidence.keys()]), requireSource: false };
+    expect(validateReport(report, ctx).ok).toBe(true);
+  });
+
+  it("приложение сломано → ok: true и passed: false: это результат проверки, а не отказ инструмента", async () => {
+    write(dir, "public/api.js", BUGGY_API);
+    expect(await tool("/api/search").run()).toMatchObject({ ok: true, data: { passed: false, controlsPassed: true, errors: 3 } });
+  });
+
+  it.each([["/api/foo"], [undefined]])("маршрут %s → UNSUPPORTED_ROUTE, свидетельства нет", async (route) => {
+    const { state, run } = tool(route);
+    expect(await run()).toEqual({ ok: false, error: "UNSUPPORTED_ROUTE" });
+    expect(state.evidence.size).toBe(0);
+  });
+
+  it("остановка этапа прерывает проверку и убивает сервер", async () => {
+    // Сервер живёт, но на /health не отвечает: без сигнала проверка ждала бы 30 с
+    write(dir, "src/server.ts", `import { writeFileSync } from "node:fs";\nwriteFileSync("pid", String(process.pid));\nsetInterval(() => {}, 1000);\n`);
+    const { state, run } = tool("/api/search");
+    const timer = setInterval(() => existsSync(path.join(dir, "pid")) && state.controller.abort(), 50);
+    const started = Date.now();
+    const r = await run();
+    clearInterval(timer);
+
+    expect(r).toMatchObject({ ok: true, data: { passed: false, detail: expect.stringContaining("aborted") } });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(alive(Number(readFileSync(path.join(dir, "pid"), "utf8")))).toBe(false);
+  }, 15_000);
 });

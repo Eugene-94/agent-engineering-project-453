@@ -7,9 +7,10 @@ import { readFile, type ReadFileArgs } from "../tools/file-reader.ts";
 import { listFiles } from "../tools/list-files.ts";
 import { writeFile, type WriteFileArgs } from "../tools/file-writer.ts";
 import { runChecks, type ChecksOptions } from "../app/checks.ts";
+import { verifyApp } from "../app/verify.ts";
 import { DEFAULT_LIMITS, guard, guardAsync } from "./run-state.ts";
 
-// Инструменты чтения и записи синхронные, run_checks ждёт процессы
+// Инструменты чтения и записи синхронные, run_checks и verify_app ждут процессы
 export type ToolFn = (args: unknown) => string | Promise<string>;
 export type ToolFunctions = {
     read_event: ToolFn;
@@ -17,11 +18,13 @@ export type ToolFunctions = {
     read_file: ToolFn;
     write_file?: ToolFn;
     run_checks?: ToolFn;
+    verify_app?: ToolFn;
 };
 /** Этап определяет набор инструментов: расследование только читает, исправление пишет и проверяет */
 export type ToolStage = "investigate" | "repair";
 /**
  * Что нужно инструментам исправления: run_checks — baseSha для форматирования изменённых файлов,
+ * verify_app — baseSha как метка версии (release) в результате,
  * write_file — frozen, существующие тесты (их менять нельзя, новые тесты создаются рядом)
  */
 export type RepairOptions = Pick<ChecksOptions, "baseSha" | "timeoutMs" | "store" | "env"> & {
@@ -58,6 +61,19 @@ export function toolFunctions(
             // Пакеты не поставились — это не провал кода: модели нечего чинить
             if (!r.ok) return { ok: false, error: r.stop };
             return { ok: true, data: { passed: r.passed, output: r.output } };
+        }),
+        // Та же проверка, что решает судьбу кандидата в checkCandidate, но по просьбе модели.
+        // Её результат — подсказка: принять исправление он не может, после отчёта проверка идёт заново.
+        // repair.timeoutMs не передаём: это лимит одной команды run_checks, у verifyApp свой
+        verify_app: guardAsync(state, limits, "verify_app", async () => {
+            const v = await verifyApp(dir, event.tags?.route ?? "", {
+                release: repair.baseSha ?? "",
+                signal: state.controller.signal,
+                ...(repair.store ? { store: repair.store } : {}),
+                ...(repair.env ? { env: repair.env } : {}),
+            });
+            if ("stop" in v) return { ok: false, error: v.stop };
+            return { ok: true, data: v, evidence: [{ id: `verification:${v.runId}`, kind: "verification", value: v }] };
         }),
     };
 }
@@ -125,6 +141,16 @@ export function buildTools(
           description: 'Run the application checks in the working copy: "make test" (Vitest, all tests including yours), then "make lint" (tsc, oxlint, oxfmt --check). Stops at the first failure. Changed files are formatted with oxfmt before the checks. Returns { passed, output } with the tail of the output. Can respond with the error APPLICATION_SETUP_FAILED (dependencies could not be installed, not a code problem).',
           parameters: z.object({}),
           execute: fns.run_checks,
+        }),
+      );
+    }
+    if (fns.verify_app) {
+      tools.push(
+        tool({
+          name: 'verify_app',
+          description: 'Start the application from the working copy on clean data and use it like a real user. Checks named "target:*" repeat the user action from the incident, "control:*" are features that worked before your fix. Does not run or read your tests. Returns { passed, targetPassed, controlsPassed, checks: [{ name, status, passed }], detail }: a 2xx status with passed=false means that the content of the response is wrong, status null means no response (see detail). Can respond with the errors UNSUPPORTED_ROUTE, APPLICATION_SETUP_FAILED (not a code problem).',
+          parameters: z.object({}),
+          execute: fns.verify_app,
         }),
       );
     }

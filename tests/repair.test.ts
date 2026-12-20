@@ -189,11 +189,11 @@ describe("repair: этап исправления", () => {
     expect(existsSync(path.join(app, "src/telemetry.ts"))).toBe(false);
   });
 
-  it("набор инструментов этапа — все пять; toolsHash отличается от расследования", async () => {
+  it("набор инструментов этапа — все шесть; toolsHash отличается от расследования", async () => {
     const result = await runScript([{ calls: [], report: repairReport() }]);
 
     const repairTools = buildTools(EVENT, app, createRunState(), undefined, "repair");
-    expect(repairTools.map((t) => t.name)).toEqual(["read_event", "list_files", "read_file", "write_file", "run_checks"]);
+    expect(repairTools.map((t) => t.name)).toEqual(["read_event", "list_files", "read_file", "write_file", "run_checks", "verify_app"]);
     expect(result.toolsHash).toBe(toolsHash(repairTools));
     expect(result.toolsHash).not.toBe(toolsHash(buildTools(EVENT, app, createRunState())));
   });

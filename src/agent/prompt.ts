@@ -48,7 +48,10 @@ export const REPAIR_SYSTEM = `You fix an error in a web application. The error i
   3. Fix the application code in src/ or public/ with write_file. Every write replaces the whole file:
      send its full content, not a fragment.
   4. Call run_checks. If passed is false, read the output, fix the code or the test, run the checks again.
-  5. When the checks pass, return the final report.
+  5. Call verify_app. If passed is false, the application still behaves incorrectly even though the tests
+     are green: fix the cause, then repeat run_checks and verify_app.
+  6. When both pass, return the final report. The same checks are then repeated independently, and the
+     regression test is run on the original code; if something fails, you get the reason and continue.
 
   Rules for the regression test:
   - on the code before your fix it must fail on an assertion about the behaviour: an import error or

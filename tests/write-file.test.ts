@@ -295,8 +295,8 @@ describe("набор инструментов по этапам", () => {
     expect(toolFunctions(event, "/app", createRunState()).write_file).toBeUndefined();
   });
 
-  it("исправление получает write_file и run_checks", () => {
-    expect(names("repair")).toEqual(["read_event", "list_files", "read_file", "write_file", "run_checks"]);
+  it("исправление получает write_file, run_checks и verify_app", () => {
+    expect(names("repair")).toEqual(["read_event", "list_files", "read_file", "write_file", "run_checks", "verify_app"]);
   });
 
   it("у наборов разные toolsHash: по запуску видно, какие инструменты были у модели", () => {

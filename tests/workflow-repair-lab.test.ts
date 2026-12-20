@@ -114,7 +114,16 @@ describe.skipIf(!process.env.INCIDENT_LAB)("phase=repair на настоящем
   });
 
   it("тест через клиентский searchUrl падает на исходной версии, исправление проходит все проверки → VERIFIED_LOCAL", async () => {
-    const result = await run(input(replies(REGRESSION_TEST, true)));
+    const r = replies(REGRESSION_TEST, true);
+    r.splice(5, 0, call("verify_app")); // после исправления
+    r.splice(4, 0, call("verify_app")); // и до него
+    const result = await run(input(r));
+
+    const verified = result.repair?.trace.filter((t) => t.name === "verify_app").map((t) => t.result);
+    expect(verified).toMatchObject([
+      { ok: true, data: { passed: false, controlsPassed: true, errors: 3 } },
+      { ok: true, data: { passed: true, errors: 0 } },
+    ]);
 
     expect(result.stop).toBe("VERIFIED_LOCAL");
     expect(result.checks?.passed).toBe(true);
