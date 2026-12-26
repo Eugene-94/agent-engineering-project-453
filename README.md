@@ -28,7 +28,7 @@ cp env.example .env   # заполните ключи
 | Переменная | Назначение |
 | --- | --- |
 | `MODEL_API_KEY` | Ключ модели (Chat Completions–совместимый провайдер) |
-| `GITHUB_TOKEN` | Fine-grained token на свой репозиторий incident-lab. Используется только кодом публикации |
+| `GITHUB_TOKEN` | Fine-grained token только на свой репозиторий incident-lab: Contents, Issues, Pull requests — запись, Checks — чтение. Используется только кодом публикации и уходит только на `api.github.com` |
 | `HOST`, `PORT` | Адрес HTTP-сервера, по умолчанию `0.0.0.0:8080` |
 | `APP_PNPM_STORE` | Хранилище pnpm с пакетами incident-lab. В образе `/opt/incident-pnpm-store`, без переменной `var/pnpm-store` |
 
@@ -100,13 +100,42 @@ docker run --rm --network none -v "$PWD/../incident-lab":/lab:ro incident-agent 
 
 Один проход:
 - `phase=investigate`: рабочая копия приложения → расследование моделью → issue в GitHub → файл состояния;
-- `phase=repair` (по умолчанию): то же, а затем исправление и проверка кандидата. Подробнее — в разделе «Проход repair» ниже.
+- `phase=repair` (по умолчанию): то же, а затем исправление, проверки кандидата, локальный коммит, ветка и PR в `main`, результат CI. Подробнее — в разделах «Проход repair» и «Публикация PR» ниже;
+- `phase=ci`: без модели и без рабочей копии — результат CI коммита, сохранённого в `statePath`.
 
 ```bash
 cp examples/run-input.json var/run-input.json   # var/ не попадает в git
 # заполните var/run-input.json (см. ниже)
 make run INPUT=var/run-input.json
 ```
+
+### Стенд, нагрузка и настоящее событие
+
+Событие берётся из работающего приложения (команды выполняются в каталоге incident-lab, нужны Docker и `make`):
+
+```bash
+cd ../incident-lab
+RELEASE=$(git rev-parse HEAD) RUN_ID=browser-01 make up   # стенд: магазин на localhost:8080
+RUN_ID=attempt-01 make traffic                            # нагрузка: действия пользователя, ошибки ожидаемы
+FILTER_RUN_ID=attempt-01 make events | head -1 > ../agent-engineering-project-453/var/event.json
+make down
+cd -
+```
+
+Событие во вход (поле `event`), `repository.ref` и `event.release` — один и тот же SHA:
+
+```bash
+node -e '
+const fs = require("fs");
+const input = JSON.parse(fs.readFileSync("var/run-input.json", "utf8"));
+input.event = JSON.parse(fs.readFileSync("var/event.json", "utf8"));
+input.repository = { url: "../incident-lab", ref: input.event.release };
+fs.writeFileSync("var/run-input.json", JSON.stringify(input, null, 2));
+'
+make run INPUT=var/run-input.json        # расследование → исправление → PR → CI
+```
+
+Если CI ещё шёл (`CI_PENDING`), результат дочитывается позже тем же входом с `"phase": "ci"` — модель при этом не вызывается.
 
 Файл содержит то же, что поле `input` у `POST /check run`. Секреты в файл не кладутся:
 `MODEL_API_KEY` и `GITHUB_TOKEN` берутся из `.env`.
@@ -116,8 +145,8 @@ make run INPUT=var/run-input.json
 | `repository` | `{ "url": "../incident-lab", "ref": "<SHA>" }`, SHA: `git -C ../incident-lab rev-parse HEAD`. Должен совпадать с `event.release` |
 | `event` | одно событие Sentry, например строка из `examples/events.jsonl` |
 | `model` | `{ "provider": "openai", "id": "deepseek-chat" }` (по умолчанию `baseUrl` DeepSeek) или `{ "provider": "scripted", "replies": [...] }` |
-| `github` | необязательно: `{ "repository": "OWNER/incident-lab", "apiBase": "<адрес подставного GitHub>" }`. Без `apiBase` — настоящий GitHub с `GITHUB_TOKEN` |
-| `phase` | `investigate` или `repair` (по умолчанию `repair`) |
+| `github` | необязательно: `{ "repository": "OWNER/incident-lab", "apiBase": "<адрес подставного GitHub>", "base": "main", "ciTimeoutMs": 300000 }`. Без `apiBase` — настоящий GitHub с `GITHUB_TOKEN`; `base` — ветка для PR; `ciTimeoutMs` — сколько ждать CI (по умолчанию 5 минут) |
+| `phase` | `investigate`, `repair` (по умолчанию) или `ci` |
 | `statePath` | необязательно, например `var/incident-state.json` |
 | `dryRun` | необязательно: `true` — расследовать без записи в GitHub и в состояние |
 
@@ -125,7 +154,11 @@ make run INPUT=var/run-input.json
 
 - `ISSUE_OPENED` — отчёт принят, issue создан (или найден прежний для этого инцидента);
 - `INVESTIGATED` — отчёт принят, `github` не задан;
-- `VERIFIED_LOCAL` — исправление прошло все проверки (см. «Проход repair»), PR ещё не создаётся;
+- `PR_OPENED` — исправление прошло все проверки, PR открыт (или обновлён прежний), CI опубликованного коммита успешен;
+- `CI_FAILED` — PR открыт, CI упал; `CI_PENDING` — PR открыт, CI не закончился за `ciTimeoutMs` или недоступен. PR и ссылки сохраняются, результат дочитывает `phase=ci`;
+- `TREE_MISMATCH` — дерево, собранное на GitHub, не совпало с проверенным: ветка и PR не создаются; `GITHUB_ERROR` — GitHub отказал при публикации issue или PR;
+- `STATE_PR_REQUIRED` — `phase=ci`, а в `statePath` нет опубликованного коммита;
+- `VERIFIED_LOCAL` — исправление прошло все проверки, `github` не задан;
 - `DRY_RUN` — отчёт принят (при `phase=repair` — и все проверки пройдены), запись пропущена;
 - `NEEDS_CONTEXT` — отчёт принят с `decision=needs_context`: по доступному коду причину не установить. Issue создаётся с пометкой «Нужен контекст» и вопросами из отчёта (при `dryRun` без записи), исправление не начинается;
 - `TURN_BUDGET`, `TOOL_BUDGET`, `MODEL_BUDGET`, `TIME_BUDGET`, `EMPTY_MODEL_REPLY`, `MODEL_ERROR` — отчёт не получен, причины отказов в `investigation.validationErrors`;
@@ -155,11 +188,30 @@ make run INPUT=var/run-input.json
 
 **Обратная связь.** Код и вывод неудачной проверки возвращаются модели следующим сообщением того же диалога. Она может исправиться в пределах прежнего бюджета этапа. Все отказы по порядку записаны в `repair.candidateErrors`. `APPLICATION_SETUP_FAILED` и `UNSUPPORTED_ROUTE` останавливают этап сразу: правка кода их не исправит.
 
-**Исход.** Все проверки пройдены — `VERIFIED_LOCAL`. Иначе `stop` — код последней неудачной проверки, а если до проверки не дошло — причина остановки этапа (`TURN_BUDGET`, `TOOL_BUDGET`, `TIME_BUDGET`…). Почему закончились попытки, видно в `repair.stop`.
+Кандидат, прошедший шаг 6, фиксируется **локальным коммитом** (`src/app/commit.ts`): родитель — `baseSha`, дерево собирается во временном индексе, `HEAD` и рабочая копия не меняются. Шаг 7 проверяет поведение уже этого коммита, поэтому `verification.release` равен `localCommitSha`.
 
-В `Run` сохраняются `repair`, `changedFiles`, `regression`, `checks` и `verification` последней завершённой проверки; `toolsHash` берётся у набора исправления. Команды из текста ответа модели не выполняются: что запускать, задаёт код.
+**Исход.** Все проверки пройдены — дальше «Публикация PR» (без `github` — `VERIFIED_LOCAL`). Иначе `stop` — код последней неудачной проверки, а если до проверки не дошло — причина остановки этапа (`TURN_BUDGET`, `TOOL_BUDGET`, `TIME_BUDGET`…). Почему закончились попытки, видно в `repair.stop`.
+
+В `Run` сохраняются `repair`, `changedFiles`, `regression`, `checks`, `verification` последней завершённой проверки, `localCommitSha`, `treeSha` и `patch` (diff базы и проверенного коммита); `toolsHash` берётся у набора исправления. Команды из текста ответа модели не выполняются: что запускать, задаёт код.
 
 Повторный запуск того же инцидента не создаёт второй issue: ключ инцидента хранится в теле issue, и перед созданием агент ищет прежний.
+
+### Публикация PR
+
+Публикацию выполняет обычный код (`src/operations/publish-pr.ts`), модель в ней не участвует. Только для проверенного кандидата, с `github` и без `dryRun`:
+
+1. **Ветка** `incident/<первые 12 символов ключа>` — одна на инцидент, поэтому повтор находит её снова.
+2. **Дерево** создаётся через Git Database API (`POST /git/trees`) целиком из файлов локального коммита, без `base_tree`. SHA дерева сверяется с локальным `treeSha`; не совпал — `TREE_MISMATCH`, ни коммита, ни ветки, ни PR. Так в PR попадает ровно проверенное дерево, даже если базового коммита на сервере нет (быстрая автопроверка в режиме `files`).
+3. **Коммит** (`POST /git/commits`): родитель — вершина ветки, если она есть, иначе `baseSha`. Ветка двигается только fast-forward. Если на вершине уже ровно это дерево, новый коммит не создаётся. Опубликованный коммит отличается от локального (автор, время), но их деревья совпадают.
+4. **PR** в `github.base` (по умолчанию `main`): сначала `GET /pulls` по ветке; есть открытый — заголовок и описание переписываются (там новый `treeSha`), нет — создаётся.
+5. **Потерянный ответ.** Каждая запись при ошибке перепроверяется чтением: ветка указывает на наш коммит, PR ветки нашёлся — значит, запись прошла. Повтор не создаёт второй PR.
+6. **CI** опрашивается у опубликованного коммита (`GET /commits/{commitSha}/check-runs`) до `ciTimeoutMs`: хотя бы одна проверка упала — `CI_FAILED`, все завершены без провалов — `PR_OPENED`, иначе (идут, ещё не появились, GitHub недоступен) — `CI_PENDING`.
+
+**Тексты** собирает код (`src/operations/pr-body.ts`):
+- заголовок PR и сообщение коммита — conventional commit со строчной буквы, например `fix(search): resolve incident 1c5762812086`: CI приложения проверяет сообщения коммитов commitlint, а заголовок PR — проверкой `lint`;
+- описание начинается с `Closes #N` и содержит `baseSha`, `treeSha`, `localCommitSha`, причину, изменение поведения, воспроизведение на исходной версии, результаты проверок и разделы `## Риски`, `## Границы проверки`, `## Как отменить изменение`. Текст модели вставляется только внутри блока кода: в нём не срабатывают разметка, `@упоминания` и «Closes #…» на чужой issue.
+
+В `Run` после публикации: `commitSha` и `publication` с `issueUrl`, `issueNumber`, `prUrl`, `prNumber`, `branch`, `commitSha`, `treeSha`, `localCommitSha`, `ciStatus` (`success`, `failure`, `pending`), `ciUrl`. Результат CI хранится отдельно от локальных проверок (`checks`, `verification`).
 
 ### Состояние инцидента (`statePath`)
 
@@ -179,7 +231,9 @@ make run INPUT=var/run-input.json
 }
 ```
 
-- `stage` — достигнутая веха: `started` → `investigated` → `issue_opened` → `regression_reproduced` → `verified`. Неудачный повтор стадию не откатывает и ссылку не теряет, его исход виден в `lastStop`.
+После PR в `publication` добавляются `prUrl`, `prNumber`, `branch`, `commitSha`, `treeSha`, `localCommitSha`, `ciStatus` и `ciUrl`: по ним `phase=ci` дочитывает CI.
+
+- `stage` — достигнутая веха: `started` → `investigated` → `issue_opened` → `regression_reproduced` → `verified` → `pr_opened`. Результат CI — не стадия, он в `publication.ciStatus`. Неудачный повтор стадию не откатывает и ссылку не теряет, его исход виден в `lastStop`.
 - Файл пишется через временный файл и `rename`. В нём нет токенов, ответов API и окружения; из `repository.url` убираются логин и пароль.
 - Другой репозиторий приложения, ключ, `release` или issue, опубликованный в другом репозитории GitHub, дают `STATE_INPUT_MISMATCH`: чужое состояние не используется.
 - Файл хранит ссылки, но источником правды остаётся GitHub: перед записью агент ищет issue по ключу. Если ответ на создание потерян (запись прошла, пришёл 502), агент сразу проверяет GitHub, а повторный запуск находит issue и восстанавливает ссылку в файле.
@@ -206,6 +260,11 @@ make run INPUT=var/run-input.json     # ISSUE_OPENED, ссылка в файле
 curl <адрес>/__control/state          # calls: GET, POST (502), GET; issues: один
 
 # 4. dryRun: "dryRun": true во входе → DRY_RUN, calls не прибавились, файл состояния не изменился
+
+# 5. PR и CI: phase=repair → PR_OPENED; повтор → тот же PR; затем CI_FAILED и phase=ci
+curl -X PUT <адрес>/__control/check-runs -d '{"check_runs":[{"name":"check","conclusion":"failure"}]}'
+# "phase": "ci" во входе → CI_FAILED без модели; потеря ответа на создание PR:
+curl -X POST <адрес>/__control/faults -d '{"method":"POST","path":"/pulls","times":1}'
 ```
 
 Порядок проверен на подставном сервере курса 12.12.2026 со скриптовой моделью: три запуска (два через CLI, один через перезапущенный сервер) дали один issue; при потере ответа журнал вызовов `GET /issues`, `POST /issues` (502), `GET /issues`, ссылка восстановлена; `dryRun` не сделал ни одного запроса.
@@ -217,7 +276,15 @@ npx @hexlet/agent-engineering-incident-agent-server start --repo ../incident-lab
 ```
 
 Адрес из вывода укажите в `github.apiBase`. Токен на подставной GitHub не отправляется.
-Созданные issue: `curl <адрес>/__control/state`.
+Созданные issue и PR: `curl <адрес>/__control/state`. Тот же сервер — dev-зависимость агента: тесты публикации (`tests/publish-pr.test.ts`, `tests/workflow-publish.test.ts`) идут против него.
+
+### Проверки агента
+
+```bash
+make lint                                 # tsc и oxlint
+make test                                 # тесты механики со скриптовой моделью, без сети
+make app-store && INCIDENT_LAB=../incident-lab make test   # плюс проход на настоящем incident-lab
+```
 
 ### Запись прохода
 

@@ -111,7 +111,8 @@ describe.concurrent("runWorkflow, phase=repair", { timeout: 60_000 }, () => {
     expect(result.regression).toMatchObject({ failedOnBase: true, failedTests: 1, runtimeErrors: 0, files: [TEST_PATH] });
     expect(result.regression?.output).toContain("AssertionError");
     expect(result.checks?.passed).toBe(true);
-    expect(result.verification).toMatchObject({ passed: true, errors: 0, successes: 3, release: result.baseSha });
+    expect(result.verification).toMatchObject({ passed: true, errors: 0, successes: 3, release: result.localCommitSha });
+    expect(result.patch).toContain("+++ b/public/api.js");
     // хеш набора исправления, а не расследования: модель видела все шесть инструментов
     expect(result.toolsHash).toBe(result.repair?.toolsHash);
     expect(result.toolsHash).not.toBe(result.investigation?.toolsHash);

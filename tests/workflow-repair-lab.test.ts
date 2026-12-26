@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildIncidentKey } from "../src/incident.ts";
 import { runWorkflow, type Run, type RunInput } from "../src/operations/run-workflow.ts";
 import type { ModelReply, SdkEvent } from "../src/types.ts";
+import { startGithubDouble } from "./helpers/github-double.ts";
 
 // Настоящее приложение и настоящий Vitest 5: INCIDENT_LAB=../incident-lab make test
 // (хранилище pnpm заполняет make app-store). Скриптовая модель пишет то, что написала бы живая
@@ -148,6 +149,27 @@ describe.skipIf(!process.env.INCIDENT_LAB)("phase=repair на настоящем
     expect(result.stop).toBe("REGRESSION_NOT_REPRODUCED");
     expect(result.regression).toMatchObject({ failedOnBase: false, runtimeErrors: 1 });
     expect(result.regression?.output).toContain("is not a function");
+  }, 120_000);
+
+  it("полный проход до PR: подставной GitHub курса из того же incident-lab, дерево PR равно проверенному", async () => {
+    const gh = await startGithubDouble(LAB);
+    try {
+      const github = { repository: "student/incident-lab", apiBase: gh.apiBase, ciTimeoutMs: 1_000 };
+      const result = await run(input(replies(REGRESSION_TEST, true), { github }));
+
+      expect(result.stop).toBe("PR_OPENED");
+      expect(result.verification?.release).toBe(result.localCommitSha);
+      const tree = execFileSync("git", ["rev-parse", `${result.commitSha}^{tree}`], {
+        env: { ...process.env, GIT_DIR: gh.gitDir },
+        encoding: "utf8",
+      }).trim();
+      expect(tree).toBe(result.treeSha);
+      expect(gh.state.prs).toHaveLength(1);
+      expect(gh.state.prs[0]!.body).toContain(`Closes #${result.publication?.issueNumber}`);
+      expect(result.patch).toContain("?q=");
+    } finally {
+      await gh.close();
+    }
   }, 120_000);
 
   it("патч на одну книгу: свой тест, все тесты и линтер зелёные, но поиск неверен → VERIFICATION_FAILED", async () => {

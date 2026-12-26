@@ -1,4 +1,5 @@
 import { changedFiles } from "../workspace.ts";
+import { commitCandidate } from "./commit.ts";
 import { runChecks, type ChecksOptions } from "./checks.ts";
 import { checkRegression, runTests, type Regression } from "./regression.ts";
 import { verifyApp, type Verification } from "./verify.ts";
@@ -13,11 +14,16 @@ export type CandidateResult = {
     changedFiles: Record<string, string>;
     regression?: Regression;
     checks?: { passed: boolean; output: string };
+    localCommitSha?: string; // проверенный локальный коммит, равен verification.release
+    treeSha?: string;        // его дерево: на GitHub должно оказаться ровно оно
     verification?: Verification;
 };
 
+// Сообщение коммита задаёт workflow (ключ инцидента, маршрут); это — для вызовов без него
+const DEFAULT_COMMIT_MESSAGE = "fix: incident candidate";
+
 export async function checkCandidate(dir: string, baseSha: string, route: string, opts: {
-    outputBytes: number; signal?: AbortSignal;
+    outputBytes: number; signal?: AbortSignal; commitMessage?: string;
 }): Promise<CandidateResult> {
     const changes = await changedFiles(dir, baseSha);
     if (Object.keys(changes).length === 0) {
@@ -90,7 +96,13 @@ export async function checkCandidate(dir: string, baseSha: string, route: string
       };
     }
 
-    const verification = await verifyApp(dir, route, { release: baseSha, ...opts });
+    // Фиксируем то, что прошло тесты и линтер, и проверяем поведение уже этого коммита:
+    // verification.release === localCommitSha (контракт: «Опубликованный коммит»)
+    const commit = await commitCandidate(dir, baseSha, Object.keys(formatted), opts.commitMessage ?? DEFAULT_COMMIT_MESSAGE);
+    const verification = await verifyApp(dir, route, {
+        release: commit.localCommitSha,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+    });
     if ("stop" in verification) {
         return {
             ok: false,
@@ -99,6 +111,7 @@ export async function checkCandidate(dir: string, baseSha: string, route: string
             changedFiles: formatted,
             regression,
             checks,
+            ...commit,
         };
     }
 
@@ -122,9 +135,10 @@ export async function checkCandidate(dir: string, baseSha: string, route: string
             changedFiles: formatted,
             regression,
             checks,
+            ...commit,
             verification,
         };
     }
 
-    return { ok: true, changedFiles: formatted, regression, checks, verification };
+    return { ok: true, changedFiles: formatted, regression, checks, ...commit, verification };
 }

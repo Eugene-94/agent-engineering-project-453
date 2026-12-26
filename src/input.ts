@@ -34,6 +34,10 @@ export function runInputError(input: unknown): string | null {
     if (!isObject(github) || typeof github.repository !== "string") return "INVALID_INPUT";
     if (github.apiBase !== undefined && typeof github.apiBase !== "string") return "INVALID_INPUT";
     if (github.base !== undefined && typeof github.base !== "string") return "INVALID_INPUT";
+    const { ciTimeoutMs } = github;
+    if (ciTimeoutMs !== undefined && (typeof ciTimeoutMs !== "number" || !Number.isInteger(ciTimeoutMs) || ciTimeoutMs <= 0)) {
+      return "INVALID_INPUT";
+    }
   }
   if (dryRun !== undefined && typeof dryRun !== "boolean") return "INVALID_INPUT";
   if (phase !== undefined && phase !== "investigate" && phase !== "repair" && phase !== "ci") return "INVALID_INPUT";

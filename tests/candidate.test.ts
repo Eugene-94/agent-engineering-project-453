@@ -175,11 +175,20 @@ describe("checkCandidate: все тесты, линтер и работающе�
       ok: true,
       regression: { failedOnBase: true },
       checks: { passed: true },
-      verification: { passed: true, errors: 0, successes: 3, release: baseSha },
+      verification: { passed: true, errors: 0, successes: 3 },
       changedFiles: { "public/api.js": FIXED_API, "tests/search-url.test.ts": CLIENT_TEST },
     });
     expect(r).not.toHaveProperty("stop");
     expect(r).not.toHaveProperty("feedback");
+    // Поведение проверено у локального коммита: его SHA — метка версии в проверке
+    expect(r.localCommitSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(r.verification?.release).toBe(r.localCommitSha);
+    expect(r.localCommitSha).not.toBe(baseSha);
+    expect(git(app, "rev-parse", `${r.localCommitSha}^`).trim()).toBe(baseSha); // родитель — база
+    expect(git(app, "rev-parse", `${r.localCommitSha}^{tree}`).trim()).toBe(r.treeSha);
+    // В коммите ровно изменения кандидата, HEAD рабочей копии не сдвинут
+    expect(git(app, "diff", "--name-only", baseSha, r.localCommitSha!).trim().split("\n").sort()).toEqual(Object.keys(r.changedFiles).sort());
+    expect(git(app, "rev-parse", "HEAD").trim()).toBe(baseSha);
   });
 
   it.each([

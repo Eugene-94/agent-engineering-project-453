@@ -4,8 +4,17 @@
  * Токен читается только здесь, прямо перед запросом, и уходит только на настоящий GitHub.
  */
 
-export type GithubTarget = { repository: string; base?: string; apiBase?: string };
+export type GithubTarget = {
+    repository: string;
+    base?: string;        // ветка, в которую открывается PR, по умолчанию main
+    apiBase?: string;
+    ciTimeoutMs?: number; // сколько ждать CI опубликованного коммита, по умолчанию 5 минут
+};
 export type Issue = { number: number; html_url: string; title?: string; body?: string | null; pull_request?: unknown };
+export type Pull = { number: number; html_url: string; title?: string; body?: string | null; state?: string; head?: { ref: string; sha?: string } };
+export type CheckRun = { name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null };
+/** Элемент POST /git/trees: содержимое текстом или sha заранее созданного blob. */
+export type TreeEntry = { path: string; mode: string; type: "blob"; content?: string; sha?: string };
 
 export const DEFAULT_API_BASE = "https://api.github.com";
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -34,6 +43,8 @@ export class GithubError extends Error {
 export function githubClient(target: GithubTarget) {
     const apiBase = (target.apiBase ?? DEFAULT_API_BASE).replace(/\/+$/, "");
     const repoPath = `/repos/${target.repository}`;
+
+    const owner = target.repository.split("/")[0] ?? "";
 
     async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
         const init: RequestInit = {
@@ -66,7 +77,74 @@ export function githubClient(target: GithubTarget) {
         async createIssue(title: string, body: string): Promise<Issue> {
             return request<Issue>("POST", "/issues", { title, body });
         },
+
+        // ---------- Git Database API: дерево, коммит и ветка без git push ----------
+
+        /** SHA вершины ветки. Ветки нет — null. */
+        async getRef(branch: string): Promise<string | null> {
+            try {
+                const ref = await request<{ object: { sha: string } }>("GET", `/git/ref/heads/${branchPath(branch)}`);
+                return ref.object.sha;
+            } catch (error) {
+                if (error instanceof GithubError && error.status === 404) return null;
+                throw error;
+            }
+        },
+
+        async getCommit(sha: string): Promise<{ sha: string; tree: { sha: string }; parents: { sha: string }[] }> {
+            return request("GET", `/git/commits/${sha}`);
+        },
+
+        async createBlob(base64: string): Promise<string> {
+            return (await request<{ sha: string }>("POST", "/git/blobs", { content: base64, encoding: "base64" })).sha;
+        },
+
+        /** Дерево целиком из entries, без base_tree. */
+        async createTree(tree: TreeEntry[]): Promise<string> {
+            return (await request<{ sha: string }>("POST", "/git/trees", { tree })).sha;
+        },
+
+        async createCommit(message: string, tree: string, parents: string[]): Promise<{ sha: string; tree: { sha: string } }> {
+            return request("POST", "/git/commits", { message, tree, parents });
+        },
+
+        async createRef(branch: string, sha: string): Promise<void> {
+            await request("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha });
+        },
+
+        /** Без force: GitHub примет только fast-forward. */
+        async updateRef(branch: string, sha: string): Promise<void> {
+            await request("PATCH", `/git/refs/heads/${branchPath(branch)}`, { sha, force: false });
+        },
+
+        // ---------- pull requests ----------
+
+        /** Открытый PR из ветки в base. Нет — null. */
+        async findPull(branch: string, base: string): Promise<Pull | null> {
+            const head = encodeURIComponent(`${owner}:${branch}`);
+            const pulls = await request<Pull[]>("GET", `/pulls?state=open&head=${head}&base=${encodeURIComponent(base)}`);
+            return pulls.find((p) => p.head?.ref === undefined || p.head.ref === branch) ?? null;
+        },
+
+        async createPull(input: { title: string; body: string; head: string; base: string }): Promise<Pull> {
+            return request<Pull>("POST", "/pulls", input);
+        },
+
+        async updatePull(number: number, input: { title: string; body: string }): Promise<Pull> {
+            return request<Pull>("PATCH", `/pulls/${number}`, input);
+        },
+
+        // ---------- CI ----------
+
+        async checkRuns(sha: string): Promise<CheckRun[]> {
+            return (await request<{ check_runs: CheckRun[] }>("GET", `/commits/${sha}/check-runs?per_page=${PER_PAGE}`)).check_runs;
+        },
     };
+}
+
+// Имя ветки в пути: «/» внутри имени остаётся разделителем сегментов, остальное экранируется
+function branchPath(branch: string): string {
+    return branch.split("/").map(encodeURIComponent).join("/");
 }
 
 function headers(apiBase: string): Record<string, string> {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { investigate } from "../agent/investigate.ts";
 import { repair } from "../agent/repair.ts";
 import { checkCandidate, type CandidateResult } from "../app/candidate.ts";
+import { patchOf } from "../app/commit.ts";
 import { type Regression } from "../app/regression.ts";
 import { installDependencies } from "../app/setup.ts";
 import { modelFactory } from "../agent/model.ts";
@@ -13,7 +14,10 @@ import { buildIncidentKey } from "../incident.ts";
 import type { PassState, Repository, StageResult } from "../types.ts";
 import { changedFiles, createWorkspace, DEFAULT_WORK_DIR } from "../workspace.ts";
 import type { InvestigateInput } from "./investigate.ts";
+import { waitForCi, type CiStatus } from "./ci-status.ts";
+import { commitMessage, prBody, prBranch, prTitle } from "./pr-body.ts";
 import { publishIssue } from "./publish-issue.ts";
+import { publishPr } from "./publish-pr.ts";
 import type { AcceptResult } from "../agent/stage.ts";
 import type { Verification } from "../app/verify.ts";
 
@@ -26,7 +30,22 @@ export type RunInput = InvestigateInput & {
   statePath?: string;
 };
 
-export type Publication = { issueUrl: string; issueNumber: number };
+/**
+ * Что опубликовано в GitHub. Поля PR появляются после публикации проверенного дерева,
+ * ciStatus и ciUrl — после опроса CI (contracts: «Результат запуска», «Опубликованный коммит»).
+ */
+export type Publication = {
+  issueUrl: string;
+  issueNumber: number;
+  prUrl?: string;
+  prNumber?: number;
+  branch?: string;
+  commitSha?: string;      // опубликованный коммит: CI спрашиваем у него
+  treeSha?: string;        // его дерево, равное проверенному
+  localCommitSha?: string; // проверенный локальный коммит
+  ciStatus?: CiStatus;
+  ciUrl?: string;
+};
 
 /** Результат запуска. Поля, до которых проход не дошёл, отсутствуют (contracts: «Результат запуска»). */
 export type Run = {
@@ -47,14 +66,19 @@ export type Run = {
   toolsHash?: string;
   checks?: CandidateResult["checks"];
   verification?: Verification;
+  localCommitSha?: string; // проверенный локальный коммит, равен verification.release
+  treeSha?: string;        // его дерево
+  commitSha?: string;      // опубликованный коммит, равен publication.commitSha
+  patch?: string;          // git diff базы и проверенного коммита
 };
 
 /**
  * Стадия — достигнутая веха инцидента, а не название фазы. Порядок важен:
  * повторный запуск не откатывает стадию назад (неудачное повторное расследование
- * не отменяет уже открытый issue). Следующие этапы добавят сюда свои вехи (PR, CI).
+ * не отменяет уже открытый issue). Результат CI — не стадия: он лежит в publication.ciStatus
+ * и может смениться при следующем phase=ci.
  */
-export const STAGES = ["started", "investigated", "issue_opened", "regression_reproduced", "verified"] as const;
+export const STAGES = ["started", "investigated", "issue_opened", "regression_reproduced", "verified", "pr_opened"] as const;
 const NOT_FIXABLE = ["APPLICATION_SETUP_FAILED", "UNSUPPORTED_ROUTE"];
 
 export type Stage = (typeof STAGES)[number];
@@ -78,18 +102,15 @@ export type WorkflowState = {
 /**
  * Workflow.
  * phase=investigate: копия приложения → расследование → issue → состояние.
- * phase=repair: копия → зависимости → расследование → issue → исправление → новый тест
- * на исходной версии.
+ * phase=repair: копия → зависимости → расследование → issue → исправление с проверками
+ * кандидата → локальный коммит → ветка, PR и CI опубликованного коммита.
+ * phase=ci: без модели и без копии — CI коммита, сохранённого в statePath.
  * Отказы по ходу прохода (цель GitHub, ревизия, бюджеты) — это stop в обычном результате,
  * а { error } — только для входа, который нельзя выполнить вообще.
  */
 export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WORK_DIR): Promise<Run | { error: string }> {
   const start = Date.now();
   const phase = input.phase ?? "repair";
-  if (phase !== "investigate" && phase !== "repair") {
-    // ci — шаг публикации PR
-    return { error: "PHASE_NOT_SUPPORTED" };
-  }
 
   const config = configFrom(input.config);
   const base = {
@@ -131,6 +152,31 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
     previous = loaded;
   }
 
+  // phase=ci: модель, рабочая копия и зависимости не нужны, поэтому до modelFactory
+  if (phase === "ci") {
+    const published = previous?.publication;
+    if (!input.statePath || !previous || !published?.commitSha || !published.prUrl) {
+      return finish({ stop: "STATE_PR_REQUIRED", incidentKey });
+    }
+    const github: GithubTarget = input.github ?? { repository: published.repository };
+    const ci = await waitForCi(github, published.commitSha, published.prUrl);
+    const publication = { ...published, ciStatus: ci.ciStatus, ciUrl: ci.ciUrl };
+    const stop = CI_STOP[ci.ciStatus];
+    if (!input.dryRun) {
+      writeState(input.statePath, { ...previous, lastStop: stop, updatedAt: new Date().toISOString(), publication });
+    }
+    const { repository: _, ...forRun } = publication;
+    return finish({
+      stop,
+      incidentKey,
+      baseSha: previous.baseSha,
+      ...(published.localCommitSha ? { localCommitSha: published.localCommitSha } : {}),
+      treeSha: published.treeSha ?? "",
+      commitSha: published.commitSha,
+      publication: forRun,
+    });
+  }
+
   const pass: PassState = { counter: 0, modelCalls: 0 };
   let model;
   try {
@@ -149,8 +195,12 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
   // Состояние после прохода. При dryRun состояние публикации не создаётся и не заменяется
   const save = (stop: string, reached: Stage, report: StageResult["report"], publication?: Publication) => {
     if (!input.statePath || input.dryRun) return;
+    // Новые поля поверх прежних: неудачный повтор не теряет ссылку на уже открытый PR
+    const sameTarget = input.github && previous?.publication?.repository?.toLowerCase() === input.github.repository.toLowerCase(); // у файлов старого формата repository нет
     const kept =
-      publication && input.github ? { ...publication, repository: input.github.repository } : previous?.publication;
+      publication && input.github
+        ? { ...(sameTarget ? previous?.publication : {}), ...publication, repository: input.github.repository }
+        : previous?.publication;
     const decision = report ? (report.decision ?? "repair") : previous?.decision;
     writeState(input.statePath, {
       ...identity,
@@ -223,7 +273,11 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
     const route = input.event.tags?.route ?? "";
     let candidate: CandidateResult | undefined;
     const accept = async (signal: AbortSignal): Promise<AcceptResult> => {
-      const result = await checkCandidate(ws.dir, ws.baseSha, route, { outputBytes: config.outputBytes, signal });
+      const result = await checkCandidate(ws.dir, ws.baseSha, route, {
+        outputBytes: config.outputBytes,
+        signal,
+        commitMessage: commitMessage(incidentKey, route),
+      });
 
       // Прерванную проверку не запоминаем: её результат неполный
       if (result.ok || !signal.aborted) candidate = result;
@@ -256,24 +310,84 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
     // поэтому его хеш описывает всё, что модель видела за проход
     const repairFields = { ...common, toolsHash: repaired.toolsHash, repair: repaired, changedFiles: changed };
 
-    const repairStop = repaired.report !== null
-    ? (input.dryRun ? "DRY_RUN" : "VERIFIED_LOCAL")
-    : (repaired.candidateErrors.at(-1) ?? repaired.stop);
-
-    const stage = repaired.report ? "verified" : candidate?.regression?.failedOnBase ? "regression_reproduced" : investigated;
-    save(repairStop, stage, investigation.report, publication);
-    return finish({
-      stop: repairStop,
-      ...repairFields,
+    const verified = repaired.report !== null;
+    const candidateFields = {
       ...(candidate?.regression ? { regression: candidate.regression } : {}),
       ...(candidate?.checks ? { checks: candidate.checks } : {}),
       ...(candidate?.verification ? { verification: candidate.verification } : {}),
-      ...withPublication
+      ...(candidate?.localCommitSha ? { localCommitSha: candidate.localCommitSha } : {}),
+      ...(candidate?.treeSha ? { treeSha: candidate.treeSha } : {}),
+      ...(verified && candidate?.localCommitSha ? { patch: await patchOf(ws.dir, ws.baseSha, candidate.localCommitSha) } : {}),
+    };
+
+    if (!verified) {
+      const failedStop = repaired.candidateErrors.at(-1) ?? repaired.stop;
+      const stage: Stage = candidate?.regression?.failedOnBase ? "regression_reproduced" : investigated;
+      save(failedStop, stage, investigation.report, publication);
+      return finish({ stop: failedStop, ...repairFields, ...candidateFields, ...withPublication });
+    }
+
+    // Публикация только проверенного: без GitHub или при dryRun проход заканчивается локально
+    if (input.dryRun || !input.github || !publication || !candidate?.ok) {
+      const localStop = input.dryRun ? "DRY_RUN" : "VERIFIED_LOCAL";
+      save(localStop, "verified", investigation.report, publication);
+      return finish({ stop: localStop, ...repairFields, ...candidateFields, ...withPublication });
+    }
+
+    // --- публикация: ветка, PR, CI ---
+    const { localCommitSha, treeSha, regression, checks, verification } = candidate;
+    if (!localCommitSha || !treeSha || !regression || !checks || !verification || !repaired.report) {
+      throw new Error("verified candidate without commit or check results");
+    }
+    const branch = prBranch(incidentKey);
+    const pr = await publishPr({
+      github: input.github,
+      dir: ws.dir,
+      baseSha: ws.baseSha,
+      localCommitSha,
+      treeSha,
+      branch,
+      title: prTitle(incidentKey, route),
+      message: commitMessage(incidentKey, route),
+      body: prBody({
+        incidentKey,
+        route,
+        issueNumber: publication.issueNumber,
+        baseSha: ws.baseSha,
+        treeSha,
+        localCommitSha,
+        branch,
+        investigation: investigation.report,
+        repair: repaired.report,
+        changedFiles: Object.keys(changed),
+        regression,
+        checksOutput: checks.output,
+        verification,
+      }),
+    });
+    if (!pr.ok) {
+      save(pr.error, "verified", investigation.report, publication);
+      return finish({ stop: pr.error, ...repairFields, ...candidateFields, ...withPublication });
+    }
+
+    const ci = await waitForCi(input.github, pr.pr.commitSha, pr.pr.prUrl);
+    const fullPublication: Publication = { ...publication, ...pr.pr, localCommitSha, ciStatus: ci.ciStatus, ciUrl: ci.ciUrl };
+    const ciStop = CI_STOP[ci.ciStatus];
+    save(ciStop, "pr_opened", investigation.report, fullPublication);
+    return finish({
+      stop: ciStop,
+      ...repairFields,
+      ...candidateFields,
+      commitSha: pr.pr.commitSha,
+      publication: fullPublication,
     });
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
 }
+
+/** Итог CI → stop прохода (contracts: «Результат запуска»). */
+const CI_STOP: Record<CiStatus, string> = { success: "PR_OPENED", failure: "CI_FAILED", pending: "CI_PENDING" };
 
 // ---------- состояние ----------
 
