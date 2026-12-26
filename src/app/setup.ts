@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { runCommand } from "./run-command.ts";
 
@@ -42,6 +43,13 @@ export function pnpmStore(): string {
  * Никогда не бросает: любой провал — APPLICATION_SETUP_FAILED с причиной в detail.
  */
 export async function installDependencies(dir: string, opts: SetupOptions = {}): Promise<SetupResult> {
+  // Проверяем сами, а не полагаемся на pnpm: pnpm 12.11.2 (версия образа) в каталоге
+  // без package.json создаёт пустой проект и выходит с 0, более новые версии отказывают
+  for (const file of ["package.json", "pnpm-lock.yaml"]) {
+    if (!existsSync(path.join(dir, file))) {
+      return { ok: false, stop: "APPLICATION_SETUP_FAILED", detail: `${file} not found in the application` };
+    }
+  }
   const store = opts.store ?? pnpmStore();
   const result = await runCommand(
     "pnpm",

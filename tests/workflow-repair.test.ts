@@ -311,7 +311,7 @@ describe.concurrent("runWorkflow, phase=repair", { timeout: 60_000 }, () => {
     const result = await run(input(INVESTIGATION, { repository: { files: noLock } }));
 
     expect(result.stop).toBe("APPLICATION_SETUP_FAILED");
-    expect(result.detail).toMatch(/pnpm install/);
+    expect(result.detail).toMatch(/pnpm-lock.yaml not found/);
     expect(result).not.toHaveProperty("investigation");
   });
 

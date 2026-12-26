@@ -113,8 +113,7 @@ describe("installDependencies", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.stop).toBe("APPLICATION_SETUP_FAILED");
-    expect(r.detail).toContain("exited with");
-    expect(r.detail).toMatch(/lockfile/i);
+    expect(r.detail).toBe("pnpm-lock.yaml not found in the application");
     expect(existsSync(path.join(app, "node_modules"))).toBe(false);
   });
 
@@ -132,7 +131,8 @@ describe("installDependencies", () => {
   it("нет package.json — APPLICATION_SETUP_FAILED", async () => {
     const r = await installDependencies(app, { store, env: NO_NETWORK });
 
-    expect(r).toMatchObject({ ok: false, stop: "APPLICATION_SETUP_FAILED" });
+    expect(r).toMatchObject({ ok: false, stop: "APPLICATION_SETUP_FAILED", detail: "package.json not found in the application" });
+    expect(existsSync(path.join(app, "package.json"))).toBe(false); // pnpm не запускался и проект не создал
   });
 
   it("пакета нет в хранилище и нет сети — APPLICATION_SETUP_FAILED с причиной", async () => {
@@ -195,7 +195,8 @@ describe("pnpm в командах приложения", () => {
     const r = await runCommand("pnpm", ["--version"], { cwd: app, timeoutMs: 10_000, env: NO_NETWORK });
 
     expect(r.exitCode, r.output).toBe(0);
-    expect(r.output.trim()).toBe(installed);
+    // pnpm 12.11.2 сначала пишет предупреждение о закреплённой версии, но работает установленная
+    expect(r.output.trim().split("\n").at(-1)).toBe(installed);
   });
 });
 

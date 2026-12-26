@@ -16,6 +16,8 @@ jobs:
           node-version: 26
           cache: npm
 
+      # pnpm ставит зависимости приложения в рабочие копии; та же версия, что в Dockerfile
+      - run: npm install --global pnpm@12.11.2
       - run: make setup
       - run: make lint
       - run: make test
