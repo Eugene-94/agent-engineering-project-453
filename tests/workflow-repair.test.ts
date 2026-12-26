@@ -105,6 +105,9 @@ describe.concurrent("runWorkflow, phase=repair", { timeout: 60_000 }, () => {
 
     expect(result.stop).toBe("VERIFIED_LOCAL");
     expect(result.investigation?.stop).toBe("COMPLETE");
+    // исходная версия: сценарий падает, контрольные и исходные тесты проходят
+    expect(result.baseline).toMatchObject({ targetPassed: false, controlsPassed: true, release: result.baseSha });
+    expect(result.baselineChecks?.passed).toBe(true);
     expect(result.repair).toMatchObject({ stop: "COMPLETE", candidateErrors: [], turns: 3 }); // ответы идут сквозным счётчиком
     expect(result.repair?.trace.map((t) => t.name)).toEqual(["write_file", "write_file"]);
     expect(result.changedFiles).toEqual({ "public/api.js": FIXED_API, [TEST_PATH]: CLIENT_TEST });
@@ -195,14 +198,30 @@ describe.concurrent("runWorkflow, phase=repair", { timeout: 60_000 }, () => {
     expect(state().stage).toBe("regression_reproduced");
   });
 
-  it("маршрут, который проверка не знает → UNSUPPORTED_ROUTE сразу, без новых попыток", async () => {
+  it("маршрут, который проверка не знает → UNSUPPORTED_ROUTE до модели", async () => {
     const event = { ...EVENT, tags: { route: "/api/foo" } };
-    const key = buildIncidentKey(event);
-    const done = { calls: [], report: report({ incidentKey: key }) };
-    const result = await run(input([...INVESTIGATION.slice(0, 2), done, ADD_TEST, FIX, done], { event }));
+    const result = await run(input(INVESTIGATION, { event }));
 
     expect(result.stop).toBe("UNSUPPORTED_ROUTE");
-    expect(result.repair).toMatchObject({ candidateErrors: ["UNSUPPORTED_ROUTE"], turns: 3 });
+    expect(result).not.toHaveProperty("investigation");
+  });
+
+  it("исходный сценарий уже проходит → ALREADY_FIXED до модели, baseline в Run", async () => {
+    const result = await run(input(INVESTIGATION, { repository: { files: { ...toyShopAppFiles(), "public/api.js": FIXED_API } } }));
+
+    expect(result.stop).toBe("ALREADY_FIXED");
+    expect(result.baseline).toMatchObject({ targetPassed: true, controlsPassed: true });
+    expect(result).not.toHaveProperty("investigation");
+  });
+
+  it("исходные тесты не проходят → BASE_CHECKS_FAILED до модели", async () => {
+    const files = { ...toyShopAppFiles(), "src/old.ts": "// BREAKS_OLD_TEST\n" };
+    const result = await run(input(INVESTIGATION, { repository: { files } }));
+
+    expect(result.stop).toBe("BASE_CHECKS_FAILED");
+    expect(result.baseline?.targetPassed).toBe(false);
+    expect(result.baselineChecks?.passed).toBe(false);
+    expect(result).not.toHaveProperty("investigation");
   });
 
   it("команды оболочки в тексте ответа не выполняются", async () => {

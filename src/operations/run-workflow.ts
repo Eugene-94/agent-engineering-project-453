@@ -7,6 +7,8 @@ import { checkCandidate, type CandidateResult } from "../app/candidate.ts";
 import { patchOf } from "../app/commit.ts";
 import { type Regression } from "../app/regression.ts";
 import { installDependencies } from "../app/setup.ts";
+import { runChecks } from "../app/checks.ts";
+import { verifyApp } from "../app/verify.ts";
 import { modelFactory } from "../agent/model.ts";
 import { configFrom } from "../agent/run-state.ts";
 import { isAllowedTarget, type GithubTarget } from "../github.ts";
@@ -58,6 +60,8 @@ export type Run = {
   investigation?: StageResult;
   repair?: StageResult;
   changedFiles?: Record<string, string>;
+  baseline?: Verification;
+  baselineChecks?: { passed: boolean; output: string };
   regression?: Regression;
   publication?: Publication;
   durationMs: number;
@@ -216,16 +220,42 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
   try {
     // Зависимости — до модели: без них новый тест не запустить, и тратить на расследование
     // обращения к модели незачем. Расследованию они не нужны, поэтому только для repair
+    const route = input.event.tags?.route ?? "";
+    let baselineFields: Pick<Run, "baseline" | "baselineChecks"> = {};
     if (phase === "repair") {
       const setup = await installDependencies(ws.dir);
       if (!setup.ok) {
         save(setup.stop, "started", null);
         return finish({ stop: setup.stop, incidentKey, baseSha: ws.baseSha, detail: setup.detail });
       }
+
+      // Воспроизведение до модели (шаг 2 контракта): исходный сценарий на чистой базе должен
+      // падать, контрольные — проходить, а исходные тесты и линтер — быть зелёными.
+      // Иначе исправлять нечего (ALREADY_FIXED) или результат проверок кандидата ничего не скажет
+      const baseline = await verifyApp(ws.dir, route, { release: ws.baseSha });
+      if ("stop" in baseline) {
+        save(baseline.stop, "started", null);
+        return finish({ stop: baseline.stop, incidentKey, baseSha: ws.baseSha, ...(baseline.detail ? { detail: baseline.detail } : {}) });
+      }
+      baselineFields = { baseline };
+      if (baseline.targetPassed) {
+        save("ALREADY_FIXED", "started", null);
+        return finish({ stop: "ALREADY_FIXED", incidentKey, baseSha: ws.baseSha, ...baselineFields });
+      }
+      const baseChecks = await runChecks(ws.dir, { outputBytes: config.outputBytes });
+      if (!baseChecks.ok) {
+        save(baseChecks.stop, "started", null);
+        return finish({ stop: baseChecks.stop, incidentKey, baseSha: ws.baseSha, detail: baseChecks.detail, ...baselineFields });
+      }
+      baselineFields = { baseline, baselineChecks: { passed: baseChecks.passed, output: baseChecks.output } };
+      if (!baseChecks.passed) {
+        save("BASE_CHECKS_FAILED", "started", null);
+        return finish({ stop: "BASE_CHECKS_FAILED", incidentKey, baseSha: ws.baseSha, ...baselineFields });
+      }
     }
 
     const investigation = await investigate({ event: input.event, dir: ws.dir, incidentKey, model, pass, config });
-    const common = { incidentKey, baseSha: ws.baseSha, investigation, toolsHash: investigation.toolsHash };
+    const common = { incidentKey, baseSha: ws.baseSha, investigation, toolsHash: investigation.toolsHash, ...baselineFields };
 
     let stop: string;
     let publication: Publication | undefined;
@@ -270,7 +300,6 @@ export async function runWorkflow(input: RunInput, workDir: string = DEFAULT_WOR
       return finish({ stop, ...common, ...withPublication });
     }
 
-    const route = input.event.tags?.route ?? "";
     let candidate: CandidateResult | undefined;
     const accept = async (signal: AbortSignal): Promise<AcceptResult> => {
       const result = await checkCandidate(ws.dir, ws.baseSha, route, {
