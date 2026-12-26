@@ -117,7 +117,8 @@ make run INPUT=var/run-input.json
 cd ../incident-lab
 RELEASE=$(git rev-parse HEAD) RUN_ID=browser-01 make up   # стенд: магазин на localhost:8080
 RUN_ID=attempt-01 make traffic                            # нагрузка: действия пользователя, ошибки ожидаемы
-FILTER_RUN_ID=attempt-01 make events | head -1 > ../agent-engineering-project-453/var/event.json
+# make events печатает все события стенда; FILTER_RUN_ID в контейнер не передаётся, фильтруем снаружи
+make events | grep '"run_id":"attempt-01"' | grep '"route":"/api/search"' | head -1 > ../agent-engineering-project-453/var/event.json
 make down
 cd -
 ```
@@ -288,7 +289,7 @@ make app-store && INCIDENT_LAB=../incident-lab make test   # плюс прохо
 
 ### Запись прохода
 
-<!-- TODO: ссылка на asciinema живого прогона (asciinema rec var/run.cast -c "make run INPUT=var/run-input.json") -->
+Итоговый живой проход (событие со стенда → issue → PR → CI), команды повторения, версии, журнал действий и разбор отказа CI — в [reports/final.md](reports/final.md).
 
 ## Инструменты расследования и права
 

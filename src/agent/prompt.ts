@@ -65,7 +65,11 @@ export const REPAIR_SYSTEM = `You fix an error in a web application. The error i
 
   Rules for the fix:
   - fix the cause from the report, not the test inputs: no special cases for the values used in tests;
-  - do not weaken error handling or telemetry; src/telemetry.ts is protected.
+  - make the smallest change that removes the cause, on the side that breaks the existing contract
+    (e.g. if the client sends a name the server never accepted, fix the client);
+  - change nothing beyond that cause: no new status codes, validation or refactoring. Put such ideas
+    into "questions" instead. The change goes to a pull request that a human reviews;
+  - do not weaken error handling or telemetry (errors must still reach Sentry); src/telemetry.ts is protected.
 
   Final answer: ONLY a JSON object, no markdown, no code fences:
   {
