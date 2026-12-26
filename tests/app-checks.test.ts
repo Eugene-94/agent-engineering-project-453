@@ -8,6 +8,7 @@ import { pnpmStore } from "../src/app/setup.ts";
 import { createRunState } from "../src/agent/run-state.ts";
 import { toolFunctions } from "../src/agent/tools.ts";
 import type { SdkEvent } from "../src/types.ts";
+import { exited } from "./helpers/process.ts";
 
 // Игрушечное приложение: make test / make lint вызывают check.mjs, поведение задаёт behavior.json.
 // oxfmt — поддельный пакет из локального каталога: пишет аргументы в format.log и «форматирует»
@@ -119,15 +120,6 @@ afterEach(() => {
   }
   rmSync(root, { recursive: true, force: true });
 });
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 describe("runChecks", () => {
   it("тесты и линтер прошли — passed, обе команды в выводе", async () => {
@@ -271,7 +263,7 @@ describe("runChecks", () => {
       if (!r.ok) return;
       expect(r.output).toMatch(/\$ make test \(timed out after \d+ ms\)/);
       expect(ran()).toEqual(["test"]);
-      expect(alive(Number(readFileSync(path.join(app, "server.pid"), "utf8")))).toBe(false);
+      expect(await exited(Number(readFileSync(path.join(app, "server.pid"), "utf8")))).toBe(true);
     });
 
     it("сигнал этапа убивает проверки сразу", async () => {
@@ -288,7 +280,7 @@ describe("runChecks", () => {
       expect(r).toMatchObject({ ok: true, passed: false });
       if (!r.ok) return;
       expect(r.output).toContain("$ make test (aborted)");
-      expect(alive(Number(readFileSync(pidFile, "utf8")))).toBe(false);
+      expect(await exited(Number(readFileSync(pidFile, "utf8")))).toBe(true);
     });
   });
 });

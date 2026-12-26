@@ -9,6 +9,7 @@ import { validateReport } from "../src/agent/report.ts";
 import { verifyApp, type Verification, type VerifyOptions } from "../src/app/verify.ts";
 import type { SdkEvent, ToolResult } from "../src/types.ts";
 import { BUGGY_API, FIXED_API, FIXED_CART_SERVER, FIXED_ORDER_SERVER, SHOP_SERVER } from "./helpers/toy-shop.ts";
+import { exited } from "./helpers/process.ts";
 
 const write = (dir: string, file: string, content: string) => {
   mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -21,14 +22,6 @@ async function verify(dir: string, route: string, opts: Partial<VerifyOptions> =
   return result;
 }
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0); // сигнал 0 ничего не посылает, только проверяет, что процесс есть
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 describe("verifyApp", () => {
   let dir: string;
@@ -148,7 +141,7 @@ describe("verifyApp", () => {
     for (const run of runs) {
       expect(run.dataFiles).toEqual([]);
       expect(run.dataDir.startsWith(dir)).toBe(false);
-      expect(alive(run.pid)).toBe(false);
+      expect(await exited(run.pid)).toBe(true);
       expect(existsSync(run.dataDir)).toBe(false);
     }
   });
@@ -170,7 +163,7 @@ describe("verifyApp", () => {
 
     expect(v.passed).toBe(false);
     expect(v.detail).toContain("timed out after 1000 ms");
-    expect(alive(starts()[0]!.pid)).toBe(false);
+    expect(await exited(starts()[0]!.pid)).toBe(true);
   });
 
   it("сигнал этапа останавливает проверку и убивает сервер", async () => {
@@ -184,7 +177,7 @@ describe("verifyApp", () => {
 
     expect(v.passed).toBe(false);
     expect(v.detail).toContain("aborted");
-    expect(alive(starts()[0]!.pid)).toBe(false);
+    expect(await exited(starts()[0]!.pid)).toBe(true);
   });
 
   it("чужой маршрут → UNSUPPORTED_ROUTE, приложение не запускается", async () => {
@@ -301,6 +294,6 @@ describe("инструмент verify_app", () => {
 
     expect(r).toMatchObject({ ok: true, data: { passed: false, detail: expect.stringContaining("aborted") } });
     expect(Date.now() - started).toBeLessThan(10_000);
-    expect(alive(Number(readFileSync(path.join(dir, "pid"), "utf8")))).toBe(false);
+    expect(await exited(Number(readFileSync(path.join(dir, "pid"), "utf8")))).toBe(true);
   }, 15_000);
 });

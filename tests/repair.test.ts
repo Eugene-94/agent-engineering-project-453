@@ -14,6 +14,7 @@ import type { Report } from "../src/agent/report.ts";
 import { readFile } from "../src/tools/file-reader.ts";
 import type { Config, Evidence, ModelReply, PassState, SdkEvent } from "../src/types.ts";
 import { baseFiles } from "../src/workspace.ts";
+import { exited } from "./helpers/process.ts";
 
 const KEY = "key-1";
 const EVENT = { event_id: "e1", tags: { route: "/api/search" } } as SdkEvent;
@@ -371,17 +372,7 @@ describe("repair: лимит времени этапа останавливае�
     expect(elapsed).toBeLessThan(6000);
 
     // внук (сервер теста) тоже мёртв: ждём, пока SIGKILL дойдёт
-    const pid = Number(read("server.pid"));
-    const alive = () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    for (let i = 0; i < 40 && alive(); i++) await new Promise((r) => setTimeout(r, 50));
-    expect(alive()).toBe(false);
+    expect(await exited(Number(read("server.pid")))).toBe(true);
   });
 });
 

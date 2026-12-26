@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCommand } from "../src/app/run-command.ts";
+import { exited } from "./helpers/process.ts";
 
 // Скрипт печатает окружение, которое увидел дочерний процесс
 const PRINT_ENV = ["-e", "console.log(JSON.stringify(process.env))"];
@@ -102,15 +103,6 @@ describe("потомки: вся группа процессов", () => {
         ${thenWhat}
     `;
 
-    // Сигнал 0 ничего не делает, только проверяет, что процесс существует
-    const isAlive = (pid: number) => {
-        try {
-            process.kill(pid, 0);
-            return true;
-        } catch {
-            return false;
-        }
-    };
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     let dir: string;
@@ -140,7 +132,7 @@ describe("потомки: вся группа процессов", () => {
         await pause(100);
 
         expect(r.timedOut).toBe(true);
-        expect(isAlive(grandchild())).toBe(false);
+        expect(await exited(grandchild())).toBe(true);
     });
 
     it("родитель завершился сам — оставшийся внук всё равно убит", async () => {
@@ -149,7 +141,7 @@ describe("потомки: вся группа процессов", () => {
 
         expect(r.exitCode).toBe(0);
         expect(r.timedOut).toBe(false);
-        expect(isAlive(grandchild())).toBe(false);
+        expect(await exited(grandchild())).toBe(true);
     });
 
     it("внук держит pipe родителя — функция не виснет до таймаута", async () => {
@@ -159,7 +151,7 @@ describe("потомки: вся группа процессов", () => {
 
         expect(Date.now() - start).toBeLessThan(2000);
         expect(r.timedOut).toBe(false);
-        expect(isAlive(grandchild())).toBe(false);
+        expect(await exited(grandchild())).toBe(true);
     });
 });
 
